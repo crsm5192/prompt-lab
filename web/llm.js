@@ -78,6 +78,10 @@ export function createLLM(provider) {
       stream: false,
     }
     if (opts.reasoningEffort && opts.reasoningEffort !== 'auto') body.reasoning_effort = opts.reasoningEffort
+    if (!opts.image && body.reasoning_effort === 'high') {
+      const limit = cfg.highReasoningMaxTokens?.[model]
+      if (Number.isSafeInteger(limit) && limit > 0) body.max_tokens = limit
+    }
 
     const thisTimeout = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : timeout()
     const ctrl = new AbortController()
@@ -124,8 +128,14 @@ export function createLLM(provider) {
       trace.contentChars = typeof content === 'string' ? content.length : 0
       trace.hasReasoning = Boolean(choice.message?.reasoning_content || choice.message?.reasoning)
       if (Number.isSafeInteger(json.usage?.completion_tokens)) trace.completionTokens = json.usage.completion_tokens
-      trace.outcome = content ? 'ok' : 'model_empty'
-      if (!content) throw Object.assign(new Error('模型返回空内容'), { status: 502 })
+      const empty = !content || (typeof content === 'string' && !content.trim())
+      trace.outcome = empty ? 'model_empty' : 'ok'
+      if (empty && trace.finishReason === 'length' && trace.hasReasoning) {
+        trace.outcome = 'reasoning_budget_exhausted'
+        throw Object.assign(new Error(`模型推理达到输出上限（本次请求上限 ${body.max_tokens} token），未生成正文。请降低思考强度后重试。`),
+          { status: 502, code: 'REASONING_BUDGET_EXHAUSTED' })
+      }
+      if (empty) throw Object.assign(new Error('模型返回空内容'), { status: 502 })
 
       return {
         text: content,

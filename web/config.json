@@ -60,6 +60,7 @@
       "iterate": 0.4
     },
     "maxTokens": 4000,
+    "highReasoningMaxTokens": { "cn:deepseek-v4.1-flash": 16384 },
     "timeoutSeconds": 180,
     "baseURLEnv": "LLM_BASE_URL"
   },

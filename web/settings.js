@@ -82,6 +82,7 @@ export function createSettings({ dir, defaults }) {
       models,
       timeoutSeconds: Number(d.timeoutSeconds) || 180,
       maxTokens: Number(d.maxTokens) || 4000,
+      highReasoningMaxTokens: d.highReasoningMaxTokens || {},
       temperature: d.temperature || {},
       // 来源标记，便于界面提示「当前生效的是哪一层」
       source: {

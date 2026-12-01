@@ -31,6 +31,7 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
       const reply = state.replies.shift() ?? { positive: good, negative: '', params: {}, notes: [] }
       state.onChat?.()
       if (reply?.hold) { res.once('close', () => state.onChatClose?.()); return }
+      if (reply?.choices) return res.end(JSON.stringify(reply))
       if (reply?.httpStatus) { res.writeHead(reply.httpStatus); return res.end(JSON.stringify({ error: reply.error })) }
       return res.end(JSON.stringify({ model: 'test-model', choices: [{ message: { content: typeof reply === 'string' ? reply : JSON.stringify(reply) } }] }))
     }
@@ -47,7 +48,8 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
   } else {
     writeFileSync(rulesPath, JSON.stringify(rules))
   }
-  writeFileSync(configPath, JSON.stringify({ server: { host: '127.0.0.1', port }, camera: {}, llm: { baseURL: `http://127.0.0.1:${stubPort}/v1`, apiKeyEnv: 'API_TEST_KEY', defaultModel: 'test-model', models: [{ id: 'test-model' }], timeoutSeconds: 5, maxTokens: 1000 },
+  writeFileSync(configPath, JSON.stringify({ server: { host: '127.0.0.1', port }, camera: {}, llm: { baseURL: `http://127.0.0.1:${stubPort}/v1`, apiKeyEnv: 'API_TEST_KEY', defaultModel: 'test-model', models: [{ id: 'test-model' }], timeoutSeconds: 5, maxTokens: 1000,
+      highReasoningMaxTokens: { 'test-model': 5000 } },
     wd14: { host: `http://127.0.0.1:${stubPort}`, timeoutSeconds: 5 }, vlm: { enabled: true, fallbackToWd14, timeoutSeconds: 5 }, booru: { enabled: false }, viking: { enabled: false, instances: [] } }))
   const child = spawn(process.execPath, [new URL('./server.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG_PATH: configPath, RULES_READ_PATH: rulesPath, RULES_WRITE_PATH: rulesPath, SETTINGS_DIR: join(dir, 'settings'), API_TEST_KEY: 'FAKE_TEST_KEY', LLM_BASE_URL: '', WORKBUDDY_API_KEY: '', OPENVIKING_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -118,11 +120,25 @@ test('thinking effort reaches model calls, including repairs and reverse, and de
     await f.api('/api/compose', compose)
     assert.ok(f.state.requests.length)
     assert.ok(f.state.requests.every(r => !Object.hasOwn(r, 'reasoning_effort')))
+    assert.ok(f.state.requests.every(r => r.max_tokens === 1000))
     f.state.requests.length = 0
     f.state.replies.push({ positive: 'solo' }, { positive: good })
     assert.equal((await f.api('/api/compose', { ...compose, reasoningEffort: 'high' })).status, 200)
     assert.equal(f.state.requests.length, 2)
     assert.ok(f.state.requests.every(r => r.reasoning_effort === 'high'))
+    assert.ok(f.state.requests.every(r => r.max_tokens === 5000))
+    f.state.replies.push({ choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'private-reasoning-marker' } }],
+      usage: { completion_tokens: 5000 } })
+    const exhausted = await f.api('/api/compose', { family: 'noob2', mode: 'iterate', positive: 'A cup.', feedback: 'Add light.', reasoningEffort: 'high' })
+    assert.equal(exhausted.status, 502)
+    assert.equal(exhausted.body.code, 'REASONING_BUDGET_EXHAUSTED')
+    assert.match(exhausted.body.error, /5000 token/)
+    const { readdirSync } = await import('node:fs')
+    const logs = readdirSync(f.logDir).map(name => readFileSync(join(f.logDir, name), 'utf8')).join('\n')
+    assert.match(logs, /"outcome":"reasoning_budget_exhausted"/)
+    assert.doesNotMatch(logs + JSON.stringify(exhausted.body), /private-reasoning-marker/)
+    await f.api('/api/compose', { ...compose, model: 'another-model', reasoningEffort: 'high' })
+    assert.equal(f.state.requests.at(-1).max_tokens, 1000)
     assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', reasoningEffort: 'low' })).status, 200)
     assert.equal(f.state.requests.at(-1).reasoning_effort, 'low')
     const calls = f.state.chatCalls
