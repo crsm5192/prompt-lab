@@ -89,3 +89,42 @@ test('composition controls are disabled for faithful reverse and local iteration
   vm.runInNewContext(code + '\nsetTab("gen");', context)
   assert.equal(document.getElementById('composition').disabled, false)
 })
+
+
+test('the camera side view selects elevation and keeps the latest request result', async () => {
+  const { document } = parseHTML(source)
+  const $ = (id) => document.getElementById(id)
+  const requests = []
+  const state = { cam: { azimuth: 135, elevation: 0, distance: 'wide shot', extras: {} } }
+  const context = vm.createContext({ $, document, state,
+    post: (path, payload) => new Promise((resolve) => {
+      requests.push({ path, payload: structuredClone(payload), resolve })
+    }),
+  })
+  const code = segment('const AZ =', '// ── 图片')
+  vm.runInContext(code + '\ndrawRadar = () => {}; renderCamElevation(); updateCamElevation();', context)
+  assert.equal($('camStyle'), null)
+  assert.doesNotMatch(document.querySelector('.cam-views').parentElement.textContent, /Multiple-Angles/)
+  const buttons = [...$('camElevation').querySelectorAll('button')]
+  assert.deepEqual(buttons.map((button) => Number(button.dataset.elevation)), [60, 30, 0, -30])
+  for (let i = 1; i < buttons.length; i++) {
+    assert.ok(parseFloat(buttons[i - 1].style.top) < parseFloat(buttons[i].style.top))
+  }
+  assert.equal(buttons[2].getAttribute('aria-pressed'), 'true')
+  buttons[0].click()
+  assert.equal(buttons[0].getAttribute('aria-pressed'), 'true')
+  assert.equal($('camSightline').style.transform, 'rotate(-60deg)')
+  buttons[3].click()
+  assert.equal(buttons[0].getAttribute('aria-pressed'), 'false')
+  assert.equal(buttons[3].getAttribute('aria-pressed'), 'true')
+  assert.equal($('camSightline').style.transform, 'rotate(30deg)')
+  assert.deepEqual(requests.map(({ path, payload }) => [path, payload.azimuth, payload.distance, payload.elevation]), [
+    ['/camera', 135, 'wide shot', 60], ['/camera', 135, 'wide shot', -30],
+  ])
+  assert.ok(requests.every(({ payload }) => !Object.hasOwn(payload, 'style')))
+  requests[1].resolve({ text: 'back-right quarter view low-angle shot wide shot' })
+  await new Promise(setImmediate)
+  requests[0].resolve({ text: 'outdated result' })
+  await new Promise(setImmediate)
+  assert.match($('camOut').textContent, /low-angle shot/)
+})

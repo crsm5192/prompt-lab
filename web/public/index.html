@@ -68,11 +68,40 @@
   .note.warn { border-color: var(--warn); }
   .note.err { border-color: var(--err); }
   .badge { font-size: 10.5px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--border); color: var(--dim); }
-  /* 相机雷达 */
-  .cam { display: flex; gap: 12px; align-items: stretch; }
-  .cam-radar { position: relative; flex: 0 0 190px; width: 190px; height: 190px; }
-  .cam-radar canvas { width: 100%; height: 100%; display: block; border-radius: 10px; cursor: crosshair; touch-action: none; }
-  .cam-side { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  /* 相机机位 */
+  .cam-views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .cam-views figure { margin: 0; min-width: 0; }
+  .cam-views figcaption { margin-bottom: 5px; font-size: 12px; color: var(--text); }
+  .cam-views figcaption span { display: block; }
+  .cam-radar, .cam-profile { aspect-ratio: 1; border-radius: 10px; overflow: hidden; }
+  .cam-radar canvas { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  .cam-profile { position: relative; background: radial-gradient(circle at 25% 59%, #1f1c2b, #0c0d14); }
+  .cam-horizon { position: absolute; top: var(--subject-y); left: 8%; right: 8%; border-top: 1px dashed #4c4c60; }
+  .cam-sightline {
+    position: absolute; top: var(--subject-y); left: var(--subject-x); width: var(--sightline-length);
+    height: 2px; margin-top: -1px; background: #ff8fa3; transform-origin: left center; opacity: .75;
+  }
+  .cam-subject {
+    position: absolute; top: var(--subject-y); left: var(--subject-x); width: 9px; height: 9px;
+    border-radius: 2px; transform: translate(-50%, -50%); background: #b8a9e8;
+  }
+  .cam-subject span {
+    position: absolute; top: 13px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+    color: var(--dim); font-size: 11px;
+  }
+  .cam-height {
+    position: absolute; transform: translate(-50%, -50%); min-width: 48px; min-height: 32px;
+    padding: 3px 6px; border-radius: 7px; border: 1px solid #48485e; cursor: pointer;
+    background: #222432; color: var(--text); font: inherit; font-size: 11px;
+  }
+  .cam-height:hover { border-color: #ff8fa3; }
+  .cam-height[aria-pressed="true"] { border-color: #ff8fa3; background: #ff8fa3; color: #20151d; font-weight: 600; }
+  .cam-height:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  @media (max-width: 440px) {
+    .cam-views { grid-template-columns: 1fr; justify-items: center; }
+    .cam-views figure { width: min(100%, 260px); }
+  }
+  .cam-side { display: grid; gap: 8px; }
   .cam-group-title { font-size: 11px; color: var(--dim); margin-bottom: 4px; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
   .chip {
@@ -81,7 +110,6 @@
   }
   .chip.on { border-color: var(--accent); color: var(--text); background: rgba(107,138,253,.16); font-weight: 600; }
   .cam-read { font-family: var(--mono); font-size: 11.5px; color: var(--dim); }
-  .cam-read b { color: var(--text); }
   .cam-out {
     font-family: var(--mono); font-size: 12px; padding: 7px 9px; border-radius: 7px;
     background: var(--bg); border: 1px solid var(--border); word-break: break-word; min-height: 32px;
@@ -210,17 +238,26 @@
 
       <div class="card">
         <h3>🎥 相机角度</h3>
-        <div class="hint" style="margin-bottom:8px">拖雷达图选机位（半径=景别），或点右侧档位。角度描述按 Multiple-Angles LoRA 标准写法生成。</div>
-        <div class="cam">
-          <div class="cam-radar"><canvas id="radar" title="拖动选择方位与景别"></canvas></div>
-          <div class="cam-side" id="camSide"></div>
+        <div class="cam-views">
+          <figure>
+            <figcaption>水平视角 <span class="hint">拖动选择方位和景别</span></figcaption>
+            <div class="cam-radar"><canvas id="radar" aria-label="水平机位">也可用下方的方位和景别按钮。</canvas></div>
+          </figure>
+          <figure>
+            <figcaption>俯仰视角 <span class="hint">点击选择相机高度</span></figcaption>
+            <div class="cam-profile" id="camElevation" role="group" aria-label="相机高度">
+              <div class="cam-horizon" aria-hidden="true"></div>
+              <div class="cam-sightline" id="camSightline" aria-hidden="true"></div>
+              <div class="cam-subject" aria-hidden="true"><span>主体</span></div>
+            </div>
+          </figure>
         </div>
+        <div class="cam-side" id="camSide"></div>
         <div class="cam-read" id="camRead" style="margin-top:8px"></div>
         <div class="cam-out" id="camOut">…</div>
         <div class="row">
           <button class="btn" id="camCopy">复制</button>
           <button class="btn" id="camInsert">插入到输入</button>
-          <button class="btn" id="camStyle">写法：LoRA 标准</button>
         </div>
       </div>
 
@@ -456,7 +493,6 @@ const state = {
   family: 'anima',
   families: [],
   cam: { azimuth: 0, elevation: 0, distance: 'medium shot', extras: {} },
-  camStyle: 'standard',
   camCfg: null,
   imageB64: null,
   imageName: '',
@@ -612,7 +648,6 @@ function drawRadar() {
   const w = box.clientWidth || 190;
   const dpr = window.devicePixelRatio || 1;
   cv.width = Math.round(w * dpr); cv.height = Math.round(w * dpr);
-  cv.style.width = w + 'px'; cv.style.height = w + 'px';
   const g = geo(w);
   const ctx = cv.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -633,10 +668,10 @@ function drawRadar() {
   }
   ctx.strokeStyle = 'rgba(255,255,255,.075)'; ctx.stroke();
 
-  ctx.fillStyle = 'rgba(232,232,240,.28)';
-  ctx.font = '800 ' + Math.max(7, g.size * 0.034) + 'px sans-serif';
+  ctx.fillStyle = 'rgba(232,232,240,.68)';
+  ctx.font = Math.max(9, g.size * 0.046) + 'px sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('FRONT', 0, g.outer * 0.72);
+  ctx.fillText('正面', 0, g.outer * 1.07);
   ctx.strokeStyle = 'rgba(232,232,240,.24)'; ctx.lineWidth = Math.max(1.5, g.size * 0.008);
   ctx.beginPath();
   ctx.moveTo(0, g.outer * 0.93); ctx.lineTo(0, g.outer * 0.79);
@@ -679,23 +714,68 @@ function pointToCam(ev) {
   return { azimuth, distance };
 }
 
-let dragging = false;
+function pickRadar(ev) {
+  const { azimuth, distance } = pointToCam(ev);
+  if (azimuth === state.cam.azimuth && distance === state.cam.distance) return;
+  Object.assign(state.cam, { azimuth, distance });
+  refreshCam();
+}
+
+let radarPointer = null;
 const radar = $('radar');
 radar.addEventListener('pointerdown', (e) => {
-  e.preventDefault(); dragging = true;
-  Object.assign(state.cam, pointToCam(e));
-  try { radar.setPointerCapture(e.pointerId); } catch (_) {}
-  refreshCam();
+  if (e.button !== 0 || radarPointer !== null) return;
+  e.preventDefault();
+  radarPointer = e.pointerId;
+  radar.setPointerCapture(e.pointerId);
+  pickRadar(e);
 });
 radar.addEventListener('pointermove', (e) => {
-  if (!dragging) return;
-  Object.assign(state.cam, pointToCam(e));
-  refreshCam();
+  if (radarPointer === e.pointerId) pickRadar(e);
 });
-radar.addEventListener('pointerup', (e) => {
-  dragging = false;
-  try { radar.releasePointerCapture(e.pointerId); } catch (_) {}
-});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  radar.addEventListener(type, (e) => {
+    if (radarPointer === e.pointerId) radarPointer = null;
+  });
+}
+
+function elevationDegrees(degrees) {
+  return (degrees > 0 ? '+' : '') + degrees + '°';
+}
+
+function renderCamElevation() {
+  const profile = $('camElevation');
+  const x = 19, y = 60, radius = 52;
+  profile.style.setProperty('--subject-x', x + '%');
+  profile.style.setProperty('--subject-y', y + '%');
+  profile.style.setProperty('--sightline-length', radius + '%');
+  for (const degrees of [...EL].reverse()) {
+    const angle = degrees * Math.PI / 180;
+    const label = state.camCfg?.仰俯?.[degrees]?.label || '相机高度';
+    const button = document.createElement('button');
+    button.className = 'cam-height';
+    button.type = 'button';
+    button.dataset.elevation = degrees;
+    button.style.left = (x + radius * Math.cos(angle)) + '%';
+    button.style.top = (y - radius * Math.sin(angle)) + '%';
+    button.textContent = degrees === 0 ? '平视' : elevationDegrees(degrees);
+    button.title = label + ' ' + elevationDegrees(degrees);
+    button.setAttribute('aria-label', button.title);
+    button.onclick = () => {
+      if (state.cam.elevation === degrees) return;
+      state.cam.elevation = degrees;
+      refreshCam();
+    };
+    profile.append(button);
+  }
+}
+
+function updateCamElevation() {
+  $('camSightline').style.transform = 'rotate(' + -state.cam.elevation + 'deg)';
+  for (const button of $('camElevation').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.elevation) === state.cam.elevation));
+  }
+}
 
 // ── 相机档位 ───────────────────────────────────────────────────────────────
 function renderCamSide() {
@@ -720,13 +800,6 @@ function renderCamSide() {
     box.appendChild(chips);
     side.appendChild(box);
   };
-
-  // 仰俯
-  mk('仰俯（垂直）', [...EL].reverse().map((e) => {
-    const entry = (cfg.仰俯 || {})[String(e)];
-    return [e, entry ? entry.label : e + '°', ''];
-  }), (k) => state.cam.elevation === k,
-  (k) => { state.cam.elevation = Number(k); });
 
   // 景别（11 档）
   const distEntries = Object.entries(cfg.景别 || {}).filter(([k]) => k !== '_comment')
@@ -759,21 +832,30 @@ function renderCamSide() {
   }
 }
 
+let camRequest = 0;
 async function refreshCam() {
   drawRadar();
-  $('camRead').innerHTML =
-    '<b>AZ</b> ' + state.cam.azimuth + '° &nbsp; ' +
-    '<b>EL</b> ' + state.cam.elevation + '° &nbsp; ' +
-    '<b>DIST</b> ' + state.cam.distance;
+  updateCamElevation();
+  const { azimuth, elevation, distance } = state.cam;
+  const height = state.camCfg?.仰俯?.[elevation]?.label;
+  $('camRead').textContent = [
+    '方位 ' + azimuth + '°',
+    height ? height + ' ' + elevationDegrees(elevation) : elevationDegrees(elevation),
+    state.camCfg?.景别?.[distance]?.label || distance,
+  ].join(' · ');
+  const request = ++camRequest;
   try {
-    const r = await post('/camera', { ...state.cam, style: state.camStyle });
+    const r = await post('/camera', state.cam);
+    if (request !== camRequest) return;
     state.camCfg = state.camCfg || r.config;
     $('camOut').textContent = r.text || '';
     if (r.conflicts && r.conflicts.length) {
       $('camOut').textContent += '\n⚠ ' + r.conflicts.join('；');
     }
     renderCamSide();
-  } catch (e) { $('camOut').textContent = '角度服务不可用：' + e.message; }
+  } catch (e) {
+    if (request === camRequest) $('camOut').textContent = '角度服务不可用：' + e.message;
+  }
 }
 
 // ── 图片 ───────────────────────────────────────────────────────────────────
@@ -918,11 +1000,6 @@ $('camInsert').onclick = () => {
   if (state.tab === 'gen') $('brief').value = ($('brief').value || '') + (t ? (', ' + t) : '');
   else if (state.tab === 'refine') $('source').value = ($('source').value || '') + (t ? (', ' + t) : '');
   else copy(t);
-};
-$('camStyle').onclick = () => {
-  state.camStyle = state.camStyle === 'standard' ? 'generic' : 'standard';
-  $('camStyle').textContent = '写法：' + (state.camStyle === 'standard' ? 'LoRA 标准' : '通用英文');
-  refreshCam();
 };
 $('toRefine').onclick = () => {
   $('source').value = $('outPos').value; setTab('refine');
@@ -1573,6 +1650,7 @@ loadCabinet();
     if (cfg.camera && cfg.camera.default) {
       Object.assign(state.cam, cfg.camera.default);
     }
+    renderCamElevation();
     renderCamSide();
     refreshCam();
     setStatus('就绪', 'ok');
