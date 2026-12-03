@@ -13,7 +13,7 @@ function errorKind(message, status) {
   const value = typeof message === 'string' ? message : ''
   for (const [prefix, kind] of [
     ['提示词重组模型调用失败', 'repair_failed'], ['模型未返回可用提示词', 'positive_unusable'],
-    ['模型推理达到输出上限', 'reasoning_budget_exhausted'],
+    ['模型推理达到上游服务的输出上限', 'reasoning_budget_exhausted'],
     ['模型返回空内容', 'model_empty'], ['模型返回非 JSON', 'gateway_non_json'],
     ['模型接口 ', 'gateway_http'], ['模型调用超时', 'model_timeout'],
     ['WD14', 'wd14_error'], ['VLM', 'vision_error'], ['fetch failed', 'network_error'],

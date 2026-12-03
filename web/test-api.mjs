@@ -113,34 +113,36 @@ test('failed model calls share the UI request ID without recording arbitrary req
   } finally { await f.close() }
 })
 
-test('thinking effort reaches model calls, including repairs and reverse, and defaults to omission', async () => {
+test('thinking effort reaches all model calls without attaching an output limit', async () => {
   const f = await fixture()
   try {
     const compose = { family: 'anima', brief: 'a woman reads by the window', verifyAnchors: false }
     await f.api('/api/compose', compose)
     assert.ok(f.state.requests.length)
     assert.ok(f.state.requests.every(r => !Object.hasOwn(r, 'reasoning_effort')))
-    assert.ok(f.state.requests.every(r => r.max_tokens === 1000))
+    assert.ok(f.state.requests.every(r => !Object.hasOwn(r, 'max_tokens')))
     f.state.requests.length = 0
     f.state.replies.push({ positive: 'solo' }, { positive: good })
     assert.equal((await f.api('/api/compose', { ...compose, reasoningEffort: 'high' })).status, 200)
     assert.equal(f.state.requests.length, 2)
     assert.ok(f.state.requests.every(r => r.reasoning_effort === 'high'))
-    assert.ok(f.state.requests.every(r => r.max_tokens === 5000))
+    assert.ok(f.state.requests.every(r => !Object.hasOwn(r, 'max_tokens')))
     f.state.replies.push({ choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'private-reasoning-marker' } }],
       usage: { completion_tokens: 5000 } })
     const exhausted = await f.api('/api/compose', { family: 'noob2', mode: 'iterate', positive: 'A cup.', feedback: 'Add light.', reasoningEffort: 'high' })
     assert.equal(exhausted.status, 502)
     assert.equal(exhausted.body.code, 'REASONING_BUDGET_EXHAUSTED')
-    assert.match(exhausted.body.error, /5000 token/)
+    assert.match(exhausted.body.error, /上游服务的输出上限/)
+    assert.doesNotMatch(exhausted.body.error, /5000|undefined/)
     const { readdirSync } = await import('node:fs')
     const logs = readdirSync(f.logDir).map(name => readFileSync(join(f.logDir, name), 'utf8')).join('\n')
     assert.match(logs, /"outcome":"reasoning_budget_exhausted"/)
     assert.doesNotMatch(logs + JSON.stringify(exhausted.body), /private-reasoning-marker/)
     await f.api('/api/compose', { ...compose, model: 'another-model', reasoningEffort: 'high' })
-    assert.equal(f.state.requests.at(-1).max_tokens, 1000)
+    assert.equal(Object.hasOwn(f.state.requests.at(-1), 'max_tokens'), false)
     assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', reasoningEffort: 'low' })).status, 200)
     assert.equal(f.state.requests.at(-1).reasoning_effort, 'low')
+    assert.equal(Object.hasOwn(f.state.requests.at(-1), 'max_tokens'), false)
     const calls = f.state.chatCalls
     assert.equal((await f.api('/api/compose', { ...compose, reasoningEffort: 'invalid' })).status, 400)
     assert.equal(f.state.chatCalls, calls)

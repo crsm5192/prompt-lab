@@ -24,7 +24,7 @@ export function normalizeBaseURL(value) {
 }
 
 /**
- * @param {() => object} provider 返回 { baseURL, apiKey, defaultModel, timeoutSeconds, maxTokens }
+ * @param {() => object} provider 返回 { baseURL, apiKey, defaultModel, timeoutSeconds }
  */
 export function createLLM(provider) {
   const current = () => (typeof provider === 'function' ? provider() : provider) || {}
@@ -40,7 +40,7 @@ export function createLLM(provider) {
    * 支持多模态：传 opts.image 时，user content 变成
    * [{type:'text'}, {type:'image_url'}]（OpenAI 兼容）。
    *
-   * @param {object} opts {system, user, image, model, reasoningEffort, temperature, maxTokens, timeoutMs, signal}
+   * @param {object} opts {system, user, image, model, reasoningEffort, temperature, timeoutMs, signal}
    */
   async function chat(opts = {}) {
     opts.signal?.throwIfAborted()
@@ -74,14 +74,9 @@ export function createLLM(provider) {
         { role: 'user', content: userContent },
       ],
       temperature: opts.temperature === undefined ? 0.7 : Number(opts.temperature),
-      max_tokens: Number(opts.maxTokens) || Number(cfg.maxTokens) || 4000,
       stream: false,
     }
     if (opts.reasoningEffort && opts.reasoningEffort !== 'auto') body.reasoning_effort = opts.reasoningEffort
-    if (!opts.image && body.reasoning_effort === 'high') {
-      const limit = cfg.highReasoningMaxTokens?.[model]
-      if (Number.isSafeInteger(limit) && limit > 0) body.max_tokens = limit
-    }
 
     const thisTimeout = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : timeout()
     const ctrl = new AbortController()
@@ -93,7 +88,7 @@ export function createLLM(provider) {
     const knownModel = model === cfg.defaultModel || cfg.models?.some(m => (m.id || m) === model)
     const trace = { model: knownModel && /^[\w./:-]{1,96}$/.test(model) ? model : 'custom',
       input: opts.image ? 'image' : 'text', reasoningEffort: body.reasoning_effort || 'auto',
-      limit: body.max_tokens, timeoutMs: thisTimeout, outcome: 'network_error' }
+      timeoutMs: thisTimeout, outcome: 'network_error' }
     try {
       const res = await fetch(`${b}/chat/completions`, {
         method: 'POST',
@@ -132,7 +127,7 @@ export function createLLM(provider) {
       trace.outcome = empty ? 'model_empty' : 'ok'
       if (empty && trace.finishReason === 'length' && trace.hasReasoning) {
         trace.outcome = 'reasoning_budget_exhausted'
-        throw Object.assign(new Error(`模型推理达到输出上限（本次请求上限 ${body.max_tokens} token），未生成正文。请降低思考强度后重试。`),
+        throw Object.assign(new Error('模型推理达到上游服务的输出上限，未生成正文。请降低思考强度后重试。'),
           { status: 502, code: 'REASONING_BUDGET_EXHAUSTED' })
       }
       if (empty) throw Object.assign(new Error('模型返回空内容'), { status: 502 })

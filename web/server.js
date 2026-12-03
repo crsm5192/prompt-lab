@@ -190,7 +190,6 @@ async function doComposeOnce(payload, signal, blend = []) {
     model: payload.model,
     reasoningEffort: payload.reasoningEffort,
     temperature: config.llm.temperature?.[mode] ?? 0.6,
-    maxTokens: config.llm.maxTokens,
     signal,
   })
 
@@ -382,7 +381,6 @@ async function reverseByVlm(payload, f) {
     model,
     reasoningEffort: payload.reasoningEffort,
     temperature: Number(vcfg.temperature ?? 0.3),
-    maxTokens: Number(vcfg.maxTokens) || 1200,
     timeoutMs: Number(vcfg.timeoutSeconds) * 1000 || undefined,
   })
   const ms = Date.now() - t0
@@ -546,7 +544,6 @@ async function organizeWithLlm({ family, tags, sentences, note, hardNote, model,
       model,
       reasoningEffort,
       temperature: config.llm.temperature?.reverse ?? 0.4,
-      maxTokens: config.llm.maxTokens,
     })
     const parsed = extractJson(r.text)
     if (parsed && asString(parsed.positive)) {

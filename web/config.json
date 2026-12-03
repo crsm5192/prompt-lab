@@ -59,8 +59,6 @@
       "reverse": 0.4,
       "iterate": 0.4
     },
-    "maxTokens": 4000,
-    "highReasoningMaxTokens": { "cn:deepseek-v4.1-flash": 16384 },
     "timeoutSeconds": 180,
     "baseURLEnv": "LLM_BASE_URL"
   },
@@ -70,7 +68,6 @@
     "model": "",
     "_modelNote": "留空则跟随 llm.defaultModel。需选一个支持 vision 的模型。",
     "temperature": 0.3,
-    "maxTokens": 1200,
     "timeoutSeconds": 120,
     "_timeoutNote": "带图请求较慢，留足 120s；超时则降级 WD14",
     "fallbackToWd14": true,
