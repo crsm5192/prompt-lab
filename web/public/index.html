@@ -436,6 +436,12 @@
         <label>API 地址（baseURL，通常以 /v1 结尾）</label>
         <input id="setBase" placeholder="例：http://127.0.0.1:11434/v1 或 https://api.openai.com/v1">
 
+        <label for="setUserAgentMode">User-Agent</label>
+        <select id="setUserAgentMode">
+          <option value="runtime">运行时默认</option>
+          <option value="prompt-lab">Prompt Lab（带版本号）</option>
+        </select>
+
         <label>API Key <span id="setKeyState" class="hint"></span></label>
         <div style="display:flex;gap:6px">
           <input id="setKey" type="password" placeholder="留空表示不修改" style="flex:1">
@@ -1402,6 +1408,7 @@ function setOut(html, kind) {
 
 function renderSettingsForm(s) {
   $('setBase').value = s.baseURL || '';
+  $('setUserAgentMode').value = s.userAgentMode || 'runtime';
   $('setKey').value = '';
   $('setKey').placeholder = s.hasApiKey ? '已保存（留空则不修改）' : '未设置';
   $('setKeyState').textContent = s.hasApiKey
@@ -1463,7 +1470,7 @@ $('fetchModels').onclick = async () => {
   if (!base) { setOut('先填 API 地址。', 'warn'); return; }
   setOut('<span class="spin"></span> 正在请求 /models …');
   try {
-    const r = await post('/models', { baseURL: base, apiKey: key });
+    const r = await post('/models', { baseURL: base, apiKey: key, userAgentMode: $('setUserAgentMode').value });
     if (!r.ok) {
       setOut('获取失败：' + escapeHtml(r.error || '未知错误')
         + '<br>服务若不支持 /models，可直接手填模型名。', 'err');
@@ -1510,6 +1517,7 @@ $('saveSettings').onclick = async () => {
 
   const body = {
     baseURL: base,
+    userAgentMode: $('setUserAgentMode').value,
     defaultModel: ($('setModelManual').value.trim() || $('setModelSel').value || '').trim(),
   };
 

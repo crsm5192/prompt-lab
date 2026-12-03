@@ -8,9 +8,19 @@
  * 所以在界面上改完 URL/key/模型立即生效，不需要重启。
  */
 
+import { createRequire } from 'node:module'
 import { logModelCall } from './diagnostics.js'
 
 const DEFAULT_TIMEOUT = 180000
+const { version } = createRequire(import.meta.url)('./package.json')
+const APP_USER_AGENT = 'PromptLab/' + version
+
+export function validateUserAgentMode(mode) {
+  if (mode !== 'runtime' && mode !== 'prompt-lab') {
+    throw Object.assign(new Error('User-Agent 请选择运行时默认或 Prompt Lab。'), { status: 400 })
+  }
+  return mode
+}
 
 export function normalizeBaseURL(value) {
   const text = String(value || '').trim()
@@ -24,7 +34,7 @@ export function normalizeBaseURL(value) {
 }
 
 /**
- * @param {() => object} provider 返回 { baseURL, apiKey, defaultModel, timeoutSeconds }
+ * @param {() => object} provider 返回 { baseURL, apiKey, defaultModel, timeoutSeconds, userAgentMode }
  */
 export function createLLM(provider) {
   const current = () => (typeof provider === 'function' ? provider() : provider) || {}
@@ -94,6 +104,7 @@ export function createLLM(provider) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          ...(cfg.userAgentMode === 'prompt-lab' ? { 'User-Agent': APP_USER_AGENT } : {}),
           ...(k ? { Authorization: `Bearer ${k}` } : {}),
         },
         body: JSON.stringify(body),
@@ -156,11 +167,12 @@ export function createLLM(provider) {
    * 允许传入临时覆盖，用于「先在界面上填好再点测试」——
    * 此时还没保存，不能依赖 provider 的当前值。
    *
-   * @param {{baseURL?:string, apiKey?:string}} override
+   * @param {{baseURL?:string, apiKey?:string, userAgentMode?:string}} override
    * @returns {{ok:boolean, base:string, models:Array<{id:string}>, raw?:number, error?:string}}
    */
   async function listModels(override = {}) {
     const cfg = current()
+    const uaMode = override.userAgentMode === undefined ? cfg.userAgentMode : validateUserAgentMode(override.userAgentMode)
     const activeBase = base()
     const b = normalizeBaseURL(override.baseURL || activeBase)
     const k = override.apiKey !== undefined && override.apiKey !== '' && override.apiKey !== '••••••••'
@@ -171,7 +183,10 @@ export function createLLM(provider) {
 
     try {
       const res = await fetch(`${b}/models`, {
-        headers: k ? { Authorization: `Bearer ${k}` } : {},
+        headers: {
+          ...(uaMode === 'prompt-lab' ? { 'User-Agent': APP_USER_AGENT } : {}),
+          ...(k ? { Authorization: `Bearer ${k}` } : {}),
+        },
         signal: AbortSignal.timeout(20000),
       })
       const text = await res.text()

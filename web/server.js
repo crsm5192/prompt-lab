@@ -706,6 +706,7 @@ app.post('/api/settings', wrap(async (req, res) => {
     apiKey: body.apiKey,
     defaultModel: body.defaultModel,
     models: body.models,
+    userAgentMode: body.userAgentMode,
   })
   // 保存后顺手探测一次，让界面立刻知道配得对不对
   let probeInfo = null
@@ -723,6 +724,7 @@ app.post('/api/models', wrap(async (req, res) => {
   const r = await llm.listModels({
     baseURL: asString(body.baseURL).trim() || undefined,
     apiKey: body.apiKey === undefined ? undefined : String(body.apiKey),
+    userAgentMode: body.userAgentMode,
   })
   res.json({ ok: r.ok, base: r.base, models: r.models || [], count: (r.models || []).length, error: r.error })
 }))

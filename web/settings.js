@@ -13,7 +13,7 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { normalizeBaseURL } from './llm.js'
+import { normalizeBaseURL, validateUserAgentMode } from './llm.js'
 
 const MASK = '••••••••'
 
@@ -79,6 +79,7 @@ export function createSettings({ dir, defaults }) {
       apiKey,
       apiKeyEnv: d.apiKeyEnv || 'WORKBUDDY_API_KEY',
       defaultModel,
+      userAgentMode: s.userAgentMode === 'prompt-lab' ? 'prompt-lab' : 'runtime',
       models,
       timeoutSeconds: Number(d.timeoutSeconds) || 180,
       temperature: d.temperature || {},
@@ -94,12 +95,13 @@ export function createSettings({ dir, defaults }) {
   /**
    * 保存设置。只接受白名单字段，且密钥为空时表示「不修改」。
    *
-   * @param {object} patch { baseURL, apiKey, defaultModel, models }
+   * @param {object} patch { baseURL, apiKey, defaultModel, models, userAgentMode }
    */
   function save(patch = {}) {
     const cur = readSettings()
     const next = { ...cur }
 
+    if (patch.userAgentMode !== undefined) next.userAgentMode = validateUserAgentMode(patch.userAgentMode)
     if (patch.baseURL !== undefined) {
       const v = normalizeBaseURL(patch.baseURL)
       if (v) next.baseURL = v
@@ -151,6 +153,7 @@ export function createSettings({ dir, defaults }) {
     return {
       baseURL: r.baseURL,
       defaultModel: r.defaultModel,
+      userAgentMode: r.userAgentMode,
       models: r.models,
       hasApiKey: !!r.apiKey,
       apiKeyMask: r.apiKey ? MASK : '',

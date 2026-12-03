@@ -16,7 +16,7 @@ const good = '1girl, solo, white shirt,\nThe woman reads an open book by the win
 async function fixture(fallbackToWd14 = true, corruptRules = false) {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-lab-api-'))
   const rulesPath = join(dir, 'rules.json'), configPath = join(dir, 'config.json')
-  const state = { replies: [], requests: [], chatCalls: 0, wdCalls: 0, loaded: true, onChat: null, onChatClose: null }
+  const state = { replies: [], requests: [], modelTraffic: [], chatCalls: 0, wdCalls: 0, loaded: true, onChat: null, onChatClose: null }
   const stub = createServer(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
@@ -24,6 +24,9 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/health') return res.end(JSON.stringify({ ok: state.loaded, loaded: state.loaded }))
     if (req.url === '/tags') { state.wdCalls++; return res.end(JSON.stringify({ ok: true, tags: '1girl, solo, white_shirt', rating: 'general', count: 3, ms: 1 })) }
+    if (['/v1/models', '/v1/chat/completions'].includes(req.url)) {
+      state.modelTraffic.push({ path: req.url, ua: req.headers['user-agent'] })
+    }
     if (req.url === '/v1/models') return res.end('{"data":[{"id":"test-model"}]}')
     if (req.url === '/v1/chat/completions') {
       state.chatCalls++
@@ -79,6 +82,39 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
   }
   return { state, api, rulesPath, close, logDir: join(dir, 'settings', 'logs') }
 }
+
+test('settings choose the workbench UA for previews, probing and subsequent model calls', async () => {
+  const f = await fixture()
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)))
+    const expected = 'PromptLab/' + pkg.version
+    const initial = await f.api('/api/settings')
+    assert.equal(initial.body.userAgentMode, 'runtime')
+    assert.equal((await f.api('/api/models', { userAgentMode: 'prompt-lab' })).status, 200)
+    assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/models', ua: expected })
+    assert.equal((await f.api('/api/settings')).body.userAgentMode, 'runtime')
+
+    const saved = await f.api('/api/settings', { userAgentMode: 'prompt-lab' })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.settings.userAgentMode, 'prompt-lab')
+    assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/models', ua: expected })
+    const result = await f.api('/api/compose', { family: 'anima', brief: 'A cup.', verifyAnchors: false })
+    assert.equal(result.status, 200)
+    assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/chat/completions', ua: expected })
+
+    const before = f.state.modelTraffic.length
+    for (const path of ['/api/settings', '/api/models']) {
+      assert.equal((await f.api(path, { userAgentMode: 'unsupported' })).status, 400)
+    }
+    assert.equal(f.state.modelTraffic.length, before)
+    assert.equal((await f.api('/api/settings')).body.userAgentMode, 'prompt-lab')
+
+    const reset = await f.api('/api/settings', { userAgentMode: 'runtime' })
+    assert.equal(reset.body.settings.userAgentMode, 'runtime')
+    assert.equal(f.state.modelTraffic.at(-1).path, '/v1/models')
+    assert.notEqual(f.state.modelTraffic.at(-1).ua, expected)
+  } finally { await f.close() }
+})
 
 test('a task crossing Shanghai midnight writes each event to its own day', () => {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-log-days-'))
