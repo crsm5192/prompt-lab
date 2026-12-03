@@ -259,9 +259,6 @@
           <button class="btn" id="toRefine">拿去润色</button>
           <button class="btn" id="toIterate">拿去迭代</button>
         </div>
-        <label>负面提示词</label>
-        <textarea id="outNeg" class="mono" readonly style="min-height:60px"></textarea>
-        <div class="row"><button class="btn" id="copyNeg">复制负面</button></div>
         <div class="kv" id="outKv"></div>
         <ul class="notes" id="outNotes"></ul>
       </div>
@@ -325,8 +322,6 @@
         <h3>④ 迭代</h3>
         <label>当前提示词（正向）</label>
         <textarea id="iterPos" class="mono"></textarea>
-        <label>当前提示词（负面）</label>
-        <textarea id="iterNeg" class="mono" style="min-height:56px"></textarea>
         <label>本轮修改要求</label>
         <textarea id="feedback" placeholder="例：把光线改成逆光，加一点雾气"></textarea>
         <div class="row"><button class="btn primary" id="runIterate">迭代</button></div>
@@ -824,7 +819,6 @@ function renderEngineInfo(r) {
 function renderResult(r) {
   state.result = r;
   $('outPos').value = r.positive || '';
-  $('outNeg').value = r.negative || '';
 
   // 长度为估算值；具体格式和长度告警显示在 notes 中，不自动裁剪
   const len = r.length;
@@ -884,7 +878,7 @@ async function run(kind) {
     } else if (kind === 'iterate') {
       r = await post('/compose', {
         mode: 'iterate', family: state.family,
-        positive: $('iterPos').value, negative: $('iterNeg').value,
+        positive: $('iterPos').value,
         feedback: $('feedback').value,
         ...modelOptions, hardNote,
       });
@@ -918,7 +912,6 @@ $('runRefine').onclick = () => run('refine');
 $('runIterate').onclick = () => run('iterate');
 $('runReverse').onclick = () => run('reverse');
 $('copyPos').onclick = () => copy($('outPos').value);
-$('copyNeg').onclick = () => copy($('outNeg').value);
 $('camCopy').onclick = () => copy($('camOut').textContent);
 $('camInsert').onclick = () => {
   const t = $('camOut').textContent;
@@ -936,7 +929,6 @@ $('toRefine').onclick = () => {
 };
 $('toIterate').onclick = () => {
   $('iterPos').value = $('outPos').value;
-  $('iterNeg').value = $('outNeg').value;
   setTab('iterate');
 };
 $('probe').onclick = async () => {
@@ -1199,9 +1191,6 @@ function renderPresets(presets) {
     if (p.qualityPrefix) {
       h += '<div class="hint" style="margin-top:6px">正向前缀：<code class="mono">'
         + escapeHtml(p.qualityPrefix) + '</code></div>';
-    }
-    if (p.negative) {
-      h += '<div class="hint">负面词：<code class="mono">' + escapeHtml(p.negative) + '</code></div>';
     }
     if (params.steps || params.cfg) {
       h += '<div class="hint">参数：steps=' + escapeHtml(String(params.steps || '-'))

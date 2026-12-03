@@ -144,20 +144,20 @@ test('all families receive spatial and art rules while keeping their output lang
   assert.match(preserve, /保留用户明确要求的非现实结构/)
 })
 
-test('style protection keeps explicit exclusions, supplied negatives and displayed text', () => {
-  const scene = { positive: 'A woman in a watercolor illustration reads by a window.', negative: '(anime:1.4), watercolor, bad hands' }
-  assert.equal(reviewPrompt(scene, rules.families.anima, { brief: '水彩插画。' }).issues.filter((s) => s.includes('负面')).length, 2)
-  assert.equal(reviewPrompt(scene, rules.families.anima, { brief: '不要动漫，不用水彩。' }).valid, true)
-  assert.equal(reviewPrompt(scene, rules.families.anima, { brief: 'Non-anime, no watercolor.' }).valid, true)
-  assert.equal(reviewPrompt(scene, rules.families.anima, { mode: 'iterate', negative: scene.negative, feedback: 'Only change the dress color.' }).valid, true)
-  assert.equal(reviewPrompt({ positive: 'A sign reads "no anime".', negative: 'anime' }, rules.families.moss, { brief: '画面标牌上准确写出“no anime”。' }).valid, false)
-  assert.equal(reviewPrompt({ positive: 'A photorealistic ceramic cup on a table.', negative: 'photorealistic' }, rules.families.moss, { brief: '写实摄影。' }).valid, false)
-  assert.equal(reviewPrompt({ positive: 'A cup drawn with black lines.', negative: 'line art' }, rules.families.moss, { brief: 'Without line art.' }).valid, true)
-  const photo = { positive: 'A commercial photograph of a white ceramic teapot.', negative: 'anime, cartoon, illustration' }
-  assert.equal(reviewPrompt(photo, rules.families.moss, { brief: '产品摄影，不要动漫或插画。' }).valid, true)
-  assert.equal(reviewPrompt(photo, rules.families.moss, { brief: 'Product photograph, no anime or illustration.' }).valid, true)
-  assert.equal(reviewPrompt(photo, rules.families.moss, { brief: '不要“anime”或“illustration”。' }).valid, true)
-  assert.equal(reviewPrompt(photo, rules.families.moss, { brief: 'No watermark, keep illustration.' }).valid, false)
+test('every model family uses a positive-only schema and preserves visual instructions', () => {
+  assert.equal(Object.keys(rules.families).length, 6)
+  for (const family of Object.values(rules.families)) {
+    assert.equal(Object.hasOwn(family, 'negative'), false)
+    for (const mode of ['gen', 'refine', 'iterate', 'reverse']) {
+      const system = buildSystem(family, mode, rules)
+      assert.match(system, /只编写正向提示词/)
+      assert.match(system, /保留画内引用文字原样/)
+      assert.doesNotMatch(system, /"negative"|推荐负面词/)
+    }
+  }
+  const request = buildUser({ familyKind: 'NL', brief: '她右手握住杯柄，双脚踩地。' }, 'gen')
+  assert.match(request, /她右手握住杯柄，双脚踩地/)
+  assert.match(request, /重心落在哪侧/)
 })
 
 test('single-person pose conflicts are detected without comparing different people or panels', () => {

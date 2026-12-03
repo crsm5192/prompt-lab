@@ -1,27 +1,8 @@
 // Text checks guide format correction and budget rewrites; they do not score the generated image.
 import { measureLength, promptBudget } from './engine.js'
 const unquoted = (s) => String(s || '').replace(/"[^"]*"|“[^”]*”/g, '')
-const requestText = (task) => unquoted(['brief', 'source', 'feedback', 'note', 'hardNote', 'base'].map((k) => task[k] || '').join('\n')
-  .replace(/["“](anime|cartoon|illustration|painting|watercolou?r|line ?art|动漫|动画|二次元|卡通|插画|绘画|油画|水彩|线稿)["”]/gi, '$1')
-  .replace(/((?:不要|不用|排除|避免|禁止|no|not|without|avoid|exclude)\s*)["“]([^"”]*)["”]/gi, '$1$2'))
-const styles = [
-  ['anime', '动漫|动画|二次元|anime'],
-  ['cartoon', '卡通|动漫|动画|二次元|cartoon|anime'],
-  ['illustration', '插画|illustration'],
-  ['painting', '绘画|油画|painting'],
-  ['watercolor', '水彩|watercolou?r'],
-  ['lineart', '线稿|line\\s?art'],
-  ['photograph', '摄影|照片|photograph(?:y)?'],
-  ['photorealistic', '写实摄影|照片写实|photorealis(?:tic|m)'],
-  ['3d render', '3D|三维|3d(?:\\s+render(?:ing)?)?'],
-]
+const requestText = (task) => unquoted(['brief', 'source', 'feedback', 'note', 'hardNote', 'base'].map((k) => task[k] || '').join('\n'))
 const label = (s) => s.trim().toLowerCase().replace(/^\((.*?)(?::[\d.]+)?\)$/, '$1').replace(/_/g, ' ')
-  .replace(/^watercolour$/, 'watercolor').replace(/^line art$/, 'lineart').replace(/^3d rendering$/, '3d render')
-
-function excludes(text, pattern) {
-  const list = '(?:[^\\n。.!?;；]{1,40}?(?:[,、，]|\\bor\\b|\\band\\b|或|和|以及|及)\\s*)?'
-  return new RegExp(`(?:不要|不用|排除|避免|禁止|非)\\s*(?:添加|加入|使用)?\\s*${list}(?:${pattern})|\\b(?:no|not|without|avoid|exclude)\\s+(?:an?\\s+)?${list}(?:${pattern})\\b|\\bnon[- ](?:${pattern})\\b`, 'i').test(text)
-}
 
 function wantsTags(text) {
   return /(?:只要|仅用|只用|使用|用|输出).{0,10}(?:tag\s*串|标签串|英文标签)|\b(?:use|only|as|output)\s+(?:an?\s+|english\s+)?tags?\b/i.test(text)
@@ -61,18 +42,6 @@ export function reviewPrompt(result, family, task = {}) {
   }
   if (structured && /(?:不要|不用|不使用|无需)\s*Layout|\b(?:no|without|avoid)\s+Layout\b/i.test(request)) {
     issues.push(wantsTags(request) ? '用户已排除 Layout 并要求 tag 串，本次应返回英文标签，不添加坐标' : '用户已排除 Layout，本次应返回普通英文画面描述，不重排元素或添加坐标')
-  }
-
-  // Match literal negative labels only. Do not infer a ban from style names in prose.
-  const negatives = String(result.negative || '').split(',').map(label).filter(Boolean)
-  const supplied = String(task.negative || '').split(',').map(label)
-  for (const [name, aliases] of styles) {
-    if (!negatives.includes(name) || supplied.includes(name) || excludes(request, aliases)) continue
-    // Photo/3D exclusions can be appropriate for a requested painting, and vice versa.
-    if (['photograph', 'photorealistic', '3d render'].includes(name)) {
-      if (!new RegExp(aliases, 'i').test(request + '\n' + text)) continue
-    }
-    issues.push(`负面 ${name} 压制了合法媒介或画风；用户未排除它时删除该项，保留实际异常压制词`)
   }
 
   // Do not compare framing or support across different panels or different people.

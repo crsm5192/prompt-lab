@@ -253,13 +253,13 @@ test('Nibbles prompt workflows', async (t) => {
       const source = '1.50::artist:yoneyama_mai::, {{from_side}}, -0.80::blurry::, 2::blue_hair,white_shirt::, sign "BLUE_SKY, ST_2"'
       const native = await api('convert', { source })
       assert.equal(native.body.positive, 'anime illustration, @yoneyama mai, from side, blue hair, white shirt, sign "BLUE_SKY, ST_2"')
-      assert.equal(native.body.negative, 'blurry')
+      assert.equal(native.body.negative, '')
       const grouped = await api('convert', { source: '{artist:ao_ki, [blue_umbrella, rain]}, {-1::[fog, haze]::}, sign "KEEP_[A,B]"' })
       assert.equal(grouped.body.positive, 'anime illustration, @ao ki, blue umbrella, rain, sign "KEEP_[A,B]"')
-      assert.equal(grouped.body.negative, 'fog, haze')
+      assert.equal(grouped.body.negative, '')
       const sd = await api('convert', { source, profile: 'sd' })
       assert.equal(sd.body.positive, 'anime illustration, best quality, (@yoneyama mai:1.5), ((from side)), (blue hair,white shirt:2), sign "BLUE_SKY, ST_2"')
-      assert.equal(sd.body.negative, '(blurry:0.8)')
+      assert.equal(sd.body.negative, '')
       assert.equal((await api('convert', { source: 'low quality, best quality' })).status, 400)
       assert.equal((await api('convert', { source: '' })).status, 400)
       assert.equal((await api('convert', { source, profile: 'unknown' })).status, 400)
@@ -279,7 +279,7 @@ test('Nibbles prompt workflows', async (t) => {
         assert.equal(result.body.validation.valid, true)
         assert.equal(result.body.validation.retried, false)
         assert.equal(result.body.positive, candidate.replace('@ao_ki', '@ao ki'))
-        assert.equal(result.body.negative, '@other name, blur')
+        assert.equal(result.body.negative, '')
         assert.equal(result.body.length.targetMax, 300)
         assert.equal(result.body.length.hardMax, data.mode === 'iterate' ? 300 : 380)
       }
@@ -414,17 +414,58 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
       assert.equal(r.status, 502)
       assert.match(r.body.error, /模型返回空内容/)
     })
-    await t.test('format-valid Anima style conflicts trigger one quality repair', async () => {
-      const before = f.state.chatCalls
-      f.state.replies.push({ positive: good, negative: 'anime, bad hands' }, { positive: good, negative: 'bad hands' })
-      const r = await f.api('/api/compose', { family: 'anima', brief: 'Watercolor illustration of a woman reading.', verifyAnchors: false })
-      assert.equal(r.status, 200)
-      assert.equal(r.body.validation.valid, true)
-      assert.equal(r.body.quality.valid, true)
-      assert.equal(r.body.quality.retried, true)
-      assert.equal(r.body.negative, 'bad hands')
-      assert.match(f.state.requests.at(-1).messages[1].content, /负面 anime/)
-      assert.equal(f.state.chatCalls - before, 2)
+    await t.test('all model families ignore old negative input, rules and upstream output', async () => {
+      const legacy = structuredClone(rules)
+      const marker = 'negative-only-marker'
+      const examples = {
+        noobai: '1girl, solo, holding cup, standing, full body',
+        nibbles: 'An anime illustration by @ao_ki in 2025, rated as best quality.\n\n窓辺に青い花瓶がある。「BLUE_SKY」\n\n[bbox:0,100,600,800] 桌上的蓝色花瓶;',
+        anima: good,
+        krea2: 'A woman with long blonde hair wears a white blouse. She grasps the handle of a cup in her right hand beside the window.',
+        generic: '1girl, solo, holding cup, standing, full body',
+        moss: 'A woman with long blonde hair wears a white blouse. She grasps the handle of a cup in her right hand beside the window.',
+      }
+      for (const family of Object.values(legacy.families)) {
+        family.negative = marker
+        family.rules.push('保留画内文字。负面词加入 ' + marker + '。')
+      }
+      writeFileSync(f.rulesPath, JSON.stringify(legacy))
+      try {
+        const preset = await f.api('/api/rules')
+        assert.ok(preset.body.presets.every((family) => family.negative === ''))
+        assert.doesNotMatch(JSON.stringify(preset.body.rules), /negative-only-marker/)
+        for (const [family, positive] of Object.entries(examples)) {
+          for (const mode of ['gen', 'refine', 'iterate']) {
+            const before = f.state.chatCalls
+            f.state.replies.push({ positive, negative: marker })
+            const result = await f.api('/api/compose', { family, mode, brief: 'A woman by a window.', source: positive,
+              positive, negative: marker, feedback: 'Keep the existing pose.', verifyAnchors: false })
+            assert.equal(result.status, 200, family + ' ' + mode)
+            assert.equal(result.body.negative, '')
+            assert.doesNotMatch(JSON.stringify(result.body), /negative-only-marker/)
+            assert.equal(f.state.chatCalls - before, 1, family + ' ' + mode)
+            assert.doesNotMatch(JSON.stringify(f.state.requests.at(-1).messages), /negative-only-marker/)
+          }
+          f.state.replies.push({ positive, negative: marker })
+          const result = await f.api('/api/reverse', { family, engine: 'vlm', imageB64: 'test' })
+          assert.equal(result.status, 200, family + ' ' + (result.body.error || ''))
+          assert.equal(result.body.negative, '')
+          assert.doesNotMatch(JSON.stringify(result.body), /negative-only-marker/)
+        }
+        const wd14 = await f.api('/api/reverse', { family: 'noobai', engine: 'wd14', organize: false, imageB64: 'test' })
+        assert.equal(wd14.status, 200)
+        assert.equal(wd14.body.negative, '')
+
+        for (const fallback of ['1girl, solo, white shirt\nNegative prompt: ' + marker,
+          '{"positive":"1girl, solo,\nwhite shirt","negative":"' + marker + '"BROKEN']) {
+          f.state.replies.push(fallback)
+          const result = await f.api('/api/compose', { family: 'generic', brief: 'A woman by a window.', verifyAnchors: false })
+          assert.equal(result.status, 200)
+          assert.match(result.body.positive, /white shirt/)
+          assert.equal(result.body.negative, '')
+          assert.doesNotMatch(JSON.stringify(result.body), /negative-only-marker/)
+        }
+      } finally { writeFileSync(f.rulesPath, JSON.stringify(rules)) }
     })
     await t.test('MOSS requested tags and explicit exclusions do not cause unnecessary repairs', async () => {
       const before = f.state.chatCalls

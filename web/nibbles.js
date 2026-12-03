@@ -115,17 +115,16 @@ function stripNaiEmphasis(text) {
   return chars.join('')
 }
 
-// Native mode interprets the sign as inclusion/exclusion. SD mode reproduces
-// the supplied converter's magnitudes, brace depth and escaped literal parens.
+// Both profiles discard excluded groups. SD mode preserves the weights,
+// brace depth and escaped literal parentheses of the included tags.
 export function convertNai(source, profile = 'native') {
   return withQuotedText(source, (body, restore) => {
     if (profile === 'native') body = stripNaiEmphasis(body)
     const positive = []
-    const negative = []
     const metadata = new Map()
     function append(raw, weight = '') {
       let tag = raw.trim()
-      if (!tag) return
+      if (!tag || (weight.startsWith('-') && /[1-9]/.test(weight))) return
       const braces = profile === 'sd' && tag.match(/^(\{+)([^{}]+)(\}+)$/)
       const depth = braces && braces[1].length === braces[3].length ? braces[1].length : 0
       if (depth) tag = braces[2].trim()
@@ -133,7 +132,6 @@ export function convertNai(source, profile = 'native') {
         const name = colonName || underscoreName
         return name.startsWith('@') || (profile === 'sd' && /[()]/.test(name)) ? name : '@' + name
       }).replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
-      const excluded = weight.startsWith('-') && /[1-9]/.test(weight)
       if (profile === 'sd') {
         tag = tag.replace(/(\\*)([()])/g, (_, slashes, paren) => slashes + (slashes.length % 2 ? '' : '\\') + paren)
         tag = '('.repeat(depth) + tag + ')'.repeat(depth)
@@ -145,8 +143,8 @@ export function convertNai(source, profile = 'native') {
         }
       }
       if (profile === 'sd' && !weight && /^(?:anime illustration|best quality)$/i.test(tag)) return
-      if (profile === 'native' && !excluded && tag.toLowerCase() === 'anime illustration') return
-      if (!excluded && profile === 'native' && (quality.test(tag) || complexity.test(tag))) {
+      if (profile === 'native' && tag.toLowerCase() === 'anime illustration') return
+      if (profile === 'native' && (quality.test(tag) || complexity.test(tag))) {
         const dimension = quality.test(tag) ? 'quality' : 'complexity'
         if (metadata.has(dimension) && metadata.get(dimension) !== tag.toLowerCase()) {
           throw new RangeError('原文含有冲突的质量或复杂度档位，请每个维度选一项')
@@ -154,8 +152,7 @@ export function convertNai(source, profile = 'native') {
         metadata.set(dimension, tag.toLowerCase())
         return
       }
-      const destination = excluded ? negative : positive
-      destination.push(restore(tag))
+      positive.push(restore(tag))
     }
     const appendPlain = (plain) => plain.split(/[,\n，]/).forEach((tag) => append(tag))
     let cursor = 0
@@ -168,6 +165,6 @@ export function convertNai(source, profile = 'native') {
     appendPlain(body.slice(cursor))
     const prefix = profile === 'sd' ? ['anime illustration', 'best quality']
       : ['anime illustration', metadata.get('quality'), metadata.get('complexity')].filter(Boolean)
-    return { positive: [...prefix, ...positive].join(', '), negative: negative.join(', ') }
+    return { positive: [...prefix, ...positive].join(', '), negative: '' }
   })
 }

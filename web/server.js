@@ -29,13 +29,13 @@ import { searchCharacter, verifyAnchors, applyAnchorFix } from './character.js'
 import { detectRefusal, extractTagsFromVlm } from './vlm.js'
 import { createRuleStore } from './rule-store.js'
 import { qualityDirection } from './art-direction.js'
-import { assembleNibbles, cleanNibbles, convertNai, nibblesIssues } from './nibbles.js'
+import { assembleNibbles, convertNai, nibblesIssues } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError } from './output.js'
 import {
   asString, buildSystem, buildUser, extractJson, salvageField, fieldText,
   cameraPrompt, cameraFromPrompt, finalizeText, measureLength,
-  normalizeSeparators, stripForbidden, wd14ToPrompt, styleFor,
+  wd14ToPrompt, styleFor,
 } from './engine.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -114,10 +114,6 @@ function familyOf(id) {
   return id ? fams[id] : (Object.hasOwn(fams, 'generic') ? fams.generic : null)
 }
 
-function cleanNegative(text, family) {
-  return family.kind === 'Nibbles' ? cleanNibbles(text) : normalizeSeparators(stripForbidden(text, rules.wording), family)
-}
-
 function familyList() {
   return Object.keys(rules.families || {}).map((id) => {
     const f = rules.families[id]
@@ -166,6 +162,12 @@ function checkLengthAndRepeat(positive, family, notes) {
 
 // ── 核心：生成/润色/迭代/整理 ───────────────────────────────────────────────
 
+function positiveSection(text) {
+  const negativeHeader = /^[ \t]*(?:#{1,6}\s*|[-*]\s+)?(?:\*{1,2})?(?:negative(?: prompt)?|负面(?:提示词|词)?|反向(?:提示词|词)?)(?:\*{1,2})?\s*[:：]/im
+  const index = text.search(negativeHeader)
+  return (index < 0 ? text : text.slice(0, index)).trim()
+}
+
 async function doComposeOnce(payload, signal, blend = []) {
   signal?.throwIfAborted()
   const mode = ['gen', 'refine', 'iterate', 'reverse'].includes(payload.mode)
@@ -207,20 +209,19 @@ async function doComposeOnce(payload, signal, blend = []) {
   if (!parsed) {
     const pos = salvageField(r.text, 'positive')
     if (pos) {
-      const neg = salvageField(r.text, 'negative')
       const sp = {}
       for (const k of ['steps', 'cfg', 'sampler', 'size']) {
         const v = salvageField(r.text, k)
         if (v) sp[k] = v
       }
       const fp = f.params || {}
-      const positive = finalizeText(pos, f, rules, neg)
+      const positive = finalizeText(pos, f, rules)
       const notes1 = ['模型输出的 JSON 格式不规范（多为字符串内直接换行），已自动修复字段']
       const len1 = checkLengthAndRepeat(positive, f, notes1)
       return {
         ok: true,
         positive,
-        negative: neg ? cleanNegative(neg, f) : '',
+        negative: '',
         params: {
           steps: sp.steps || asString(fp.steps),
           cfg: sp.cfg || asString(fp.cfg),
@@ -232,7 +233,7 @@ async function doComposeOnce(payload, signal, blend = []) {
         ...meta,
       }
     }
-    const positive = finalizeText(r.text.trim(), f, rules)
+    const positive = finalizeText(positiveSection(r.text), f, rules)
     const notes2 = ['模型未返回标准 JSON，已按纯文本输出']
     const len2 = checkLengthAndRepeat(positive, f, notes2)
     return {
@@ -244,8 +245,7 @@ async function doComposeOnce(payload, signal, blend = []) {
 
   const p = (parsed.params && typeof parsed.params === 'object') ? parsed.params : {}
   const fp = f.params || {}
-  const negRaw = asString(parsed.negative)
-  let positive = finalizeText(fieldText(parsed.positive), f, rules, negRaw)
+  let positive = finalizeText(fieldText(parsed.positive), f, rules)
   const notes = Array.isArray(parsed.notes) ? parsed.notes.slice(0, 5).map(asString) : []
 
   // 锚点核验：角色/作品标签拿去 Danbooru 查存在性与类别，
@@ -265,14 +265,13 @@ async function doComposeOnce(payload, signal, blend = []) {
     }
   }
 
-  const negFinal = cleanNegative(negRaw, f)
 
   const len = checkLengthAndRepeat(positive, f, notes)
 
   return {
     ok: true,
     positive,
-    negative: negFinal,
+    negative: '',
     params: {
       ...fp, ...p,
       steps: asString(p.steps) || asString(fp.steps),
@@ -352,7 +351,7 @@ function guessMediaTypeByExt(p) {
 
 /**
  * 用 VLM 直接看图，输出目标族的提示词。
- * 返回 { ok, positive, negative, tags, notes, ms, model, refusal }
+ * 返回 { ok, positive, tags, notes, ms, model, refusal }
  */
 async function reverseByVlm(payload, f) {
   const img = await loadImageForVlm(payload)
@@ -400,8 +399,7 @@ async function reverseByVlm(payload, f) {
     }
     return {
       ok: true,
-      positive: finalizeText(fieldText(parsed.positive), f, rules, asString(parsed.negative)),
-      negative: cleanNegative(asString(parsed.negative), f),
+      positive: finalizeText(fieldText(parsed.positive), f, rules),
       tags: fieldText(parsed.positive),
       notes: Array.isArray(parsed.notes) ? parsed.notes.slice(0, 4).map(asString) : [],
       characterTag: asString(parsed.characterTag),
@@ -416,10 +414,10 @@ async function reverseByVlm(payload, f) {
   }
 
   // 没给 JSON 但给了可用的标签/描述 → 当作标签来源，交给后续整理
-  const { tags, sentences } = extractTagsFromVlm(r.text)
+  const { tags, sentences } = extractTagsFromVlm(salvageField(r.text, 'positive') || positiveSection(r.text))
   if (tags || sentences) {
     return {
-      ok: true, positive: '', negative: '', tags, sentences,
+      ok: true, positive: '', tags, sentences,
       notes: ['VLM 未按 JSON 输出，已提取标签'],
       ms, model, raw: r.text, refusal: { refused: false }, needsOrganize: true,
     }
@@ -468,7 +466,7 @@ async function doReverseOnce(payload) {
           ok: true,
           engine: 'vlm',
           positive: final,
-          negative: vlmResult.negative || asString(f.negative),
+          negative: '',
           params: vlmResult.params || f.params || {},
           tags: vlmResult.tags || '',
           vlmMs: vlmResult.ms,
@@ -522,7 +520,7 @@ async function doReverseOnce(payload) {
     ok: true,
     engine: 'wd14',
     positive: final,
-    negative: asString(f.negative),
+    negative: '',
     params: f.params || {},
     tags: base.tags,
     rating: base.rating,
@@ -554,7 +552,7 @@ async function organizeWithLlm({ family, tags, sentences, note, hardNote, model,
     if (parsed && asString(parsed.positive)) {
       if (Array.isArray(parsed.notes)) notes.push(...parsed.notes.slice(0, 3).map(asString))
       return {
-        positive: finalizeText(fieldText(parsed.positive), family, rules, asString(parsed.negative)),
+        positive: finalizeText(fieldText(parsed.positive), family, rules),
         notes,
       }
     }
@@ -615,7 +613,7 @@ async function doCompose(payload, { signal } = {}) {
     const targetRatio = Math.max(0.35, 0.9 - (repairAttempts - 1) * 0.1 - stalled * 0.05)
     try {
       const repair = repairInstruction(family, [...validation.issues, ...quality.issues])
-        + '\n【待修正候选】' + JSON.stringify({ positive: result.positive, negative: result.negative })
+        + '\n【待修正候选】' + JSON.stringify({ positive: result.positive })
         + (quality.budget?.enforced ? `\n【完整重组验收】第 ${repairAttempts} 次重组，当前约 ${quality.approximateTokens} token。保留上一版全部画面事实、本轮反馈、触发词和引用文字；标签与正文共计 ≤ ${quality.budget.maxTokens} 个应用估算 token，英文优先约 ${Math.floor(quality.budget.maxTokens * targetRatio / 1.45)} 词。重新写一份自洽最终状态，移除旧错误表达与同义重复，不追加补丁，不机械截断，不改采样参数。` : '')
         + (quality.budget?.enforced ? '\n反馈重点保护的细节沿用原文具体称谓，不能将其泛化；核对数量、形状、接触和相对位置，先省通用修饰，不改物件或文字落位、不补新视线。' : '')
         + (overBudget && repairAttempts > 1 ? '\n【切换重组策略】前轮仍超预算，不能只沿用长句骨架换几个词。先在内部整合主体、动作接触、服装、构图和光影的最终事实，再从头组织简洁正文；将同一物件的属性并入同一处，标签与正文不重复整套清单，省去通用修饰，用紧凑分句承载不同细节。超限只说明本轮仍需优化，继续重写到预算内。' : '')
@@ -848,7 +846,7 @@ function buildPresets(r) {
       label: asString(f.label) || id,
       kind: asString(f.kind),
       order: asString(f.order),
-      negative: asString(f.negative),
+      negative: '',
       params: f.params || {},
       modeStyle: f.modeStyle || {},
       styles: Object.entries(styles).map(([k, v]) => ({

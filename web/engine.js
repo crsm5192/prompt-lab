@@ -246,7 +246,7 @@ export function ensureSafetyTag(text) {
 }
 
 /** 后处理三步：规范化 + 清违规 + 删泛称。 */
-export function finalizeText(text, family, rules, negative) {
+export function finalizeText(text, family, rules) {
   if (family?.kind === 'Nibbles') return cleanNibbles(asString(text))
   // Layout JSON 一类的结构化输出不能过词法清洗：
   // separator 会把 abs_centralized 改成 "abs centralized"，
@@ -331,7 +331,7 @@ export function measureLength(text, family, rules) {
   //（兜底路径），那种情况正需要长度告警，不能放过。
   const isLayoutJson = kind === 'NL+layout' && s.trim().startsWith('{')
 
-  // 这是应用的经验告警阈值；正负分别编码，具体分块行为由出图节点决定
+  // 这是应用的经验告警阈值；具体分块行为由出图节点决定
   const target = lim?.target ?? null
   const hard = lim?.hard ?? null
 
@@ -595,10 +595,11 @@ export function buildSystem(family, mode, rules, extraNote) {
     `目标模型族：${asString(f.label)}（提示词范式：${KIND_TEXT[asString(f.kind)] || '标签流'}）`,
     '',
     '【输出方式（全程有效，优先级最高）】你的回复必须且只能是一个 JSON 对象：'
-    + '{"positive": "...", "negative": "...", "params": {...}, "notes": [...], '
+    + '{"positive": "...", "params": {...}, "notes": [...], '
     + '"characterTag": "...", "copyrightTag": "..."}。'
     + '不要输出 markdown、设计文档、HTML/SVG 代码、ASCII 示意图或任何解释文字；'
-    + '提示词内容一律放进 JSON 的字段值里，不要放在 JSON 之外。',
+    + '提示词正文只写入 positive。所有模型和任务都只编写正向提示词，禁止在任何字段附加负面词或压制词列表。'
+    + '把可转写的排除要求写成目标画面中可见的状态、数量或相互关系，保留画内引用文字原样。',
     '',
     '该模型族的硬性规则（必须严格遵守）：',
   ]
@@ -618,7 +619,6 @@ export function buildSystem(family, mode, rules, extraNote) {
 
   lines.push('')
   lines.push(`标签顺序：${asString(f.order)}`)
-  lines.push(`推荐负面词：${asString(f.negative)}`)
   const p = f.params || {}
   lines.push(`推荐参数：steps=${asString(p.steps)}; cfg=${asString(p.cfg)}`
     + `${p.sampler ? `; sampler=${asString(p.sampler)}` : ''}; 尺寸=${asString(p.size)}`)
@@ -665,7 +665,7 @@ export function buildSystem(family, mode, rules, extraNote) {
         : ''))
     lines.push('【保留设定，重组表达】每轮输出一份完整的最终画面状态，替换已经纠正的旧描述，合并重复标签和句子；'
       + '标签与正文分工，不逐项复述同一件服装、同一接触或光影关系。保留主体、数量、动作、服装、构图、光源、影子与指定细节；'
-      + '正向用简短的正确状态表达，衣物只有一套时写清一套即可，不展开备用袖子、第二件衣物等否定清单。负面围绕本次异常更新并去重，保留用户的明确排除。'
+      + '正向用简短的正确状态表达，衣物只有一套时写清一套即可，不展开备用袖子、第二件衣物等否定清单。'
       + '不追加历轮修改历史，不因压缩而删除自然语言段、触发词或引用文字。')
     lines.push('【重组后的细节核对】先省重复和通用修饰，再缩写表达；反馈重点保护的物件、形状、数量和关系沿用上一版的具体称谓，不用更宽泛的上位词代替。剪影、投影等具体形态不能泛化成未说明轮廓的装饰，文字和物件的相对位置保持；不要补未要求的新视线、机位或物件落位。')
     const budget = promptBudget(f, mode)
@@ -681,8 +681,7 @@ export function buildSystem(family, mode, rules, extraNote) {
   lines.push('【输出禁令，优先级高于上述任何一族规则】')
   if (f.kind !== 'Nibbles') lines.push('1. 正向提示词**不要写质量词**：不写 masterpiece / best quality / good quality / '
     + 'very aesthetic / amazing quality / absurdres / highres / ultra detailed / score_* / '
-    + '(质量词:1.x) 这类。质量由具体的视觉描述体现，不靠堆砌评价词。'
-    + '（负面里的 worst quality / low quality 等压制词照旧保留。）')
+    + '(质量词:1.x) 这类。质量由具体的视觉描述体现，不靠堆砌评价词。')
   lines.push('2. 正向提示词**不要写安全标签**：不写 safe / sensitive / nsfw / explicit / '
     + 'rating:general 这类分档标签。')
   if (f.kind !== 'Nibbles') lines.push('3. 绝对不要输出画师标签：不要写 artist:名字、@名字、@[a|b] 混合语法，也不要写任何画师名。'
@@ -693,7 +692,7 @@ export function buildSystem(family, mode, rules, extraNote) {
   lines.push('')
   lines.push('【再次强调输出方式】只输出一个 JSON 对象，不要解释文字，不要 markdown 代码块，'
     + '不要设计文档，不要 SVG/HTML/ASCII 示意图。格式：')
-  lines.push('{"positive": "最终正向提示词", "negative": "最终负面提示词（该族禁用负面词时留空字符串）",'
+  lines.push('{"positive": "最终正向提示词",'
     + ' "params": {"steps": "", "cfg": "", "sampler": "", "size": ""}, "notes": ["不超过 3 条中文要点"],'
     + ' "characterTag": "画面主要角色的 danbooru 标签（无角色留空）", "copyrightTag": "作品名的 danbooru 标签（无作品留空）"}')
   return lines.join('\n')
@@ -724,7 +723,6 @@ export function buildUser(args, mode) {
     if (asString(args.note).trim()) parts.push(`额外要求：${asString(args.note).trim()}`)
   } else if (mode === 'iterate') {
     parts.push(`当前提示词（正向）：\n${asString(args.positive).trim()}`)
-    if (asString(args.negative).trim()) parts.push(`当前提示词（负面）：\n${asString(args.negative).trim()}`)
     // 明确指出上一版缺什么形态——只说「按族规范」模型常常忽略，
     // 点名「你这版缺自然语言段」它才会补。
     const cur = asString(args.positive)
@@ -762,6 +760,6 @@ export function buildUser(args, mode) {
   if (args.formatRepair) parts.push(asString(args.formatRepair))
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
     + 'positive 字段放最终提示词正文（按目标模型族的形态：caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串），'
-    + 'negative 字段放负面词，params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
+    + 'params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
   return parts.join('\n\n')
 }

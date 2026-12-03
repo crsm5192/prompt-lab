@@ -38,9 +38,40 @@ export function validateRules(rules) {
   return rules
 }
 
+// Existing NAS mounts and backups can still contain the previous defaults.
+function positiveOnlyRules(source) {
+  const rules = structuredClone(source)
+  const cleanList = (list) => list.map((line) => line
+    .replace(' + 推荐负面提示词', '')
+    .replace(/，确需时负面必须加[^。；]*/u, '')
+    .replace('8 步 / CFG 1.0 时禁用负面词；负面词只在 Raw 路线使用', 'Turbo 使用 8 步 / CFG 1.0')
+    .replace('高权重 dynamic angle / bad hands', '高权重 dynamic angle')
+    .split(/(?<=[。；])/u)
+    .filter((part) => !/负面|negative prompt/i.test(part))
+    .join('').trim()).filter(Boolean)
+
+  for (const family of Object.values(rules.families)) {
+    delete family.negative
+    family.rules = cleanList(family.rules)
+    for (const style of Object.values(family.styles || {})) style.rules = cleanList(style.rules)
+  }
+  for (const block of Object.values(rules.sharedBlocks || {})) {
+    if (!Array.isArray(block?.rules)) continue
+    if (typeof block.label === 'string') block.label = block.label.replace('与负面纪律', '')
+    block.rules = cleanList(block.rules)
+  }
+  return rules
+}
+
 export function createRuleStore({ readPath, writePath, backupDir }) {
-  const parse = (text) => validateRules(JSON.parse(text))
   let current
+  let previousRules
+  function parse(text) {
+    const parsed = validateRules(JSON.parse(text))
+    const next = positiveOnlyRules(parsed)
+    previousRules = parsed
+    return next
+  }
   let warning = ''
   try { current = parse(readFileSync(readPath, 'utf8')) } catch (e) {
     const files = (() => { try { return readdirSync(backupDir).filter((n) => n.endsWith('.json')).sort().reverse() } catch { return [] } })()
@@ -50,7 +81,7 @@ export function createRuleStore({ readPath, writePath, backupDir }) {
     if (!current) throw e
     warning = '规则文件损坏，已使用最近有效备份；请重新保存规则'
   }
-  let lastText = JSON.stringify(current)
+  let lastText = JSON.stringify(previousRules)
   function refresh() {
     try {
       const text = readFileSync(readPath, 'utf8')
@@ -67,10 +98,11 @@ export function createRuleStore({ readPath, writePath, backupDir }) {
     try { fsyncSync(fd) } finally { closeSync(fd) }
   }
   function save(next) {
-    validateRules(next)
+    const normalized = positiveOnlyRules(validateRules(next))
     if (!writePath) throw inputError('规则未配置可写路径')
-    const text = JSON.stringify(next, null, 2) + '\n'
-    const previous = JSON.stringify(refresh(), null, 2) + '\n'
+    const text = JSON.stringify(normalized, null, 2) + '\n'
+    refresh()
+    const previous = JSON.stringify(previousRules, null, 2) + '\n'
     mkdirSync(backupDir, { recursive: true, mode: 0o700 })
     const backup = join(backupDir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID()}.json`)
     writeFileSync(backup, previous, { mode: 0o600 })

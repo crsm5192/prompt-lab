@@ -9,7 +9,7 @@ const segment = (start, end) => source.slice(source.indexOf(start), source.index
 const helpers = segment('function escapeHtml(', '// ── 设置：')
 
 test('model notes, parameters and labels render as text without creating elements', () => {
-  const { document } = parseHTML('<html><body>' + ['outPos', 'outNeg', 'outLen', 'outKv', 'outNotes'].map((id) => `<div id="${id}"></div>`).join('') + '</body></html>')
+  const { document } = parseHTML('<html><body>' + ['outPos', 'outLen', 'outKv', 'outNotes'].map((id) => `<div id="${id}"></div>`).join('') + '</body></html>')
   const value = '<img src=x onerror="alert(1)">'
   const code = segment('function renderResult(', '// ── 动作')
   vm.runInNewContext(helpers + code + '\nrenderResult(result);', { document, $: (id) => document.getElementById(id), state: {}, result: { positive: 'prompt', notes: [value], params: { steps: value, cfg: value, sampler: value, size: value }, model: value, familyLabel: value } })
