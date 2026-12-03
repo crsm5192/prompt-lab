@@ -128,3 +128,45 @@ test('the camera side view selects elevation and keeps the latest request result
   await new Promise(setImmediate)
   assert.match($('camOut').textContent, /low-angle shot/)
 })
+
+
+test('every functional panel toggles independently and keeps its original content', () => {
+  const { document } = parseHTML(source)
+  const $ = (id) => document.getElementById(id)
+  const brief = $('brief')
+  brief.value = 'Keep this text when folded.'
+  let radarDraws = 0
+  const context = vm.createContext({ document, $, state: {}, rulesData: null,
+    drawRadar: () => { radarDraws++ }, loadRules() {}, loadSettings() {} })
+  vm.runInContext(segment('function setCardExpanded(', "\ndocument.querySelectorAll('.tab').forEach"), context)
+  const cards = [...document.querySelectorAll('.card')]
+  assert.ok(cards.length > 0)
+  for (const card of cards) {
+    const buttons = card.querySelectorAll('.card-toggle')
+    assert.equal(buttons.length, 1)
+    const button = buttons[0]
+    const content = $(button.getAttribute('aria-controls'))
+    assert.ok(card.contains(content) && button.textContent.trim())
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+    button.click()
+    assert.equal(button.getAttribute('aria-expanded'), 'false')
+    assert.equal(content.hasAttribute('hidden'), true)
+    assert.equal(card.classList.contains('is-collapsed'), true)
+    button.click()
+    assert.equal(button.getAttribute('aria-expanded'), 'true')
+    assert.equal(content.hasAttribute('hidden'), false)
+    assert.equal(card.classList.contains('is-collapsed'), false)
+  }
+  assert.equal($('brief'), brief)
+  assert.equal(brief.value, 'Keep this text when folded.')
+  assert.equal(radarDraws, 1)
+
+  const refine = $('card-refine').querySelector('.card-toggle')
+  const generate = $('card-gen').querySelector('.card-toggle')
+  refine.click()
+  vm.runInContext('setTab("refine");', context)
+  assert.equal(refine.getAttribute('aria-expanded'), 'false')
+  assert.equal(generate.getAttribute('aria-expanded'), 'true')
+  vm.runInContext('setTab("refine", true);', context)
+  assert.equal(refine.getAttribute('aria-expanded'), 'true')
+})

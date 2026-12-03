@@ -40,6 +40,21 @@
     border-radius: 12px; padding: 14px 16px; margin-bottom: 14px;
   }
   .card h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+  .card-toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 26px;
+    padding: 0 3px 0 0; border: 0; border-radius: 5px; cursor: pointer;
+    background: transparent; color: var(--text); font: inherit; text-align: left;
+  }
+  .card-toggle::after {
+    content: ''; flex: 0 0 7px; height: 7px; border-right: 2px solid; border-bottom: 2px solid;
+    color: var(--dim); transform: translateY(-2px) rotate(45deg);
+  }
+  .card-toggle:hover::after { color: var(--accent); }
+  .card-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card-toggle[aria-expanded="false"]::after { transform: rotate(-45deg); }
+  .card.is-collapsed { padding-block: 7px; }
+  .card.is-collapsed h3 { margin-block: 0; }
+  .card-body[hidden] { display: none !important; }
   label { display: block; font-size: 12px; color: var(--dim); margin: 10px 0 5px; }
   textarea, input, select {
     width: 100%; padding: 8px 10px; border-radius: 8px; font: inherit;
@@ -135,6 +150,9 @@
   .task-progress { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; margin-bottom: 10px; }
   .cabinet-head, .cabinet-item { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .cabinet-head h3, .cabinet-item label { margin: 0; }
+  .cabinet-head h3 { flex: 1; min-width: 0; }
+  #cabinetCard.is-collapsed #cabinetNew { display: none; }
+  #cabinetCard .card-body { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
   .cabinet-item { padding: 6px 0; border-bottom: 1px solid var(--border); }
   .cabinet-item label { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; cursor: pointer; }
   .cabinet-item input { width: auto; margin-right: 6px; }
@@ -604,8 +622,45 @@ function renderFams() {
   });
 }
 
+// ── 功能框 ─────────────────────────────────────────────────────────────────
+function setCardExpanded(card, expanded) {
+  const button = card.querySelector('.card-toggle');
+  if (!button) return;
+  const body = $(button.getAttribute('aria-controls'));
+  button.setAttribute('aria-expanded', String(expanded));
+  body.toggleAttribute('hidden', !expanded);
+  card.classList.toggle('is-collapsed', !expanded);
+  if (expanded && body.contains($('radar'))) drawRadar();
+}
+
+function setupCardToggles() {
+  [...document.querySelectorAll('.card')].forEach((card, index) => {
+    const header = card.firstElementChild;
+    const heading = header?.matches('h3') ? header : header?.querySelector('h3');
+    if (!heading) return;
+
+    const body = document.createElement('div');
+    body.className = 'card-body';
+    body.id = (card.id || 'panel-' + (index + 1)) + '-content';
+    for (const node of [...card.childNodes]) {
+      if (node !== header) body.appendChild(node);
+    }
+    card.appendChild(body);
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'card-toggle';
+    button.setAttribute('aria-expanded', 'true');
+    button.setAttribute('aria-controls', body.id);
+    button.append(...heading.childNodes);
+    heading.appendChild(button);
+    button.onclick = () => setCardExpanded(card, body.hasAttribute('hidden'));
+  });
+}
+setupCardToggles();
+
 // ── 页签 ───────────────────────────────────────────────────────────────────
-function setTab(tab) {
+function setTab(tab, reveal = false) {
   state.tab = tab;
   $('cabinetCard').classList.toggle('hidden', !['gen', 'refine'].includes(tab));
   $('composition').disabled = !['gen', 'refine'].includes(tab);
@@ -615,6 +670,7 @@ function setTab(tab) {
   for (const t of ['gen', 'reverse', 'refine', 'iterate', 'tags', 'chars', 'rules', 'settings']) {
     $('card-' + t).classList.toggle('hidden', t !== tab);
   }
+  if (reveal) setCardExpanded($('card-' + tab), true);
   // 规则页首次进入时加载
   if (tab === 'rules' && !rulesData) loadRules();
   // 设置页每次进入都重读（可能在别处改过）
@@ -1002,11 +1058,11 @@ $('camInsert').onclick = () => {
   else copy(t);
 };
 $('toRefine').onclick = () => {
-  $('source').value = $('outPos').value; setTab('refine');
+  $('source').value = $('outPos').value; setTab('refine', true);
 };
 $('toIterate').onclick = () => {
   $('iterPos').value = $('outPos').value;
-  setTab('iterate');
+  setTab('iterate', true);
 };
 $('probe').onclick = async () => {
   $('probeOut').innerHTML = '<div class="hint">检测中…</div>';
@@ -1198,7 +1254,7 @@ async function onCharSearch() {
           + '<span class="tc">' + Number(x.postCount || 0).toLocaleString() + ' 帖</span>';
         b.onclick = () => {
           $('tagQ').value = x.name;
-          setTab('tags');
+          setTab('tags', true);
           openTag(x.name, cat, x.postCount);
         };
         wrap.appendChild(b);
@@ -1396,7 +1452,7 @@ async function loadSettings() {
 
 // 高级卡片里的 ⚙ 按钮 → 切到设置页
 $('openSettings').onclick = () => {
-  setTab('settings');
+  setTab('settings', true);
   loadSettings();
 };
 
