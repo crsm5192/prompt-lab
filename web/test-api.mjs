@@ -430,10 +430,10 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
       assert.equal(f.state.chatCalls - before, 2)
     })
     await t.test('selected composition and hard constraints reach the real upstream request', async () => {
-      const r = await f.api('/api/compose', { family: 'anima', brief: 'Woman painting, palette in left hand, brush in right hand.', composition: 'negative_space', hardNote: '水彩插画，双脚完整入镜，不出现第二块调色板。', verifyAnchors: false })
+      const r = await f.api('/api/compose', { family: 'anima', brief: 'Woman painting, palette in left hand, brush in right hand.', composition: 'scale_contrast', hardNote: '水彩插画，双脚完整入镜，不出现第二块调色板。', verifyAnchors: false })
       assert.equal(r.status, 200)
       const request = f.state.requests.at(-1)
-      assert.match(request.messages[1].content, /偏置与留白/)
+      assert.match(request.messages[1].content, /构图偏好「尺度反差」/)
       assert.match(request.messages[1].content, /双脚完整入镜，不出现第二块调色板/)
       assert.match(request.messages[0].content, /动作、接触与空间精度/)
     })
@@ -444,7 +444,7 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
       assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', composition: 'diagonal' })).status, 200)
       const text = f.state.requests.at(-1).messages[1].content.find((part) => part.type === 'text').text
       assert.match(text, /不根据构图偏好重排原图/)
-      assert.doesNotMatch(text, /构图偏好「对角线与动势」/)
+      assert.doesNotMatch(text, /构图偏好「对角动势」/)
     })
     await t.test('an empty upstream response is reported as a model failure', async () => {
       f.state.replies.push('')

@@ -116,6 +116,31 @@
     .cam-views { grid-template-columns: 1fr; justify-items: center; }
     .cam-views figure { width: min(100%, 260px); }
   }
+  .composition-grid {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px;
+  }
+  .composition-option {
+    display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0;
+    padding: 6px; border-radius: 9px; border: 1px solid var(--border); cursor: pointer;
+    background: var(--bg); color: var(--dim); font: inherit; text-align: left;
+  }
+  .composition-option:hover { border-color: var(--accent); color: var(--text); }
+  .composition-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .composition-option[aria-pressed="true"] {
+    border-color: var(--accent); background: rgba(107,138,253,.12); color: var(--text);
+  }
+  .composition-option:disabled { opacity: .42; cursor: not-allowed; }
+  .composition-option:disabled:hover { border-color: var(--border); color: var(--dim); }
+  .composition-option svg {
+    display: block; width: 100%; height: auto; aspect-ratio: 8 / 5;
+    border-radius: 5px; background: #151722; color: #68708a;
+  }
+  .composition-option svg .focus { color: var(--accent); }
+  .composition-option[aria-pressed="true"] svg .focus { color: #9fb2ff; }
+  .composition-option span { padding-inline: 2px; font-size: 11.5px; line-height: 1.25; }
+  @media (max-width: 440px) {
+    .composition-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   .cam-side { display: grid; gap: 8px; }
   .cam-group-title { font-size: 11px; color: var(--dim); margin-bottom: 4px; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -228,13 +253,146 @@
       <div class="card">
         <h3>画面设计</h3>
         <label>构图偏好</label>
-        <select id="composition">
-          <option value="auto">自动艺术构图</option>
+        <div class="composition-grid" role="group" aria-label="构图偏好">
+          <button type="button" class="composition-option" data-composition="auto" aria-pressed="true" title="自动艺术构图">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <circle class="focus" cx="48" cy="30" r="9" fill="currentColor" opacity=".75"/>
+              <path d="M26 18l8 6M70 18l-8 6M26 42l8-6M70 42l-8-6" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 2"/>
+            </svg>
+            <span>自动艺术构图</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="preserve" aria-pressed="false" title="保留已有构图">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <rect class="focus" x="22" y="19" width="19" height="23" rx="3" fill="currentColor" opacity=".75"/>
+              <path d="M52 21h24M52 39h24" fill="none" stroke="currentColor" stroke-width="1" opacity=".7"/>
+            </svg>
+            <span>保留已有构图</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="centered_symmetry" aria-pressed="false" title="居中对称">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M48 11v38" fill="none" stroke="currentColor" stroke-width=".9" stroke-dasharray="2 3" opacity=".55"/>
+              <path d="M18 18h17v25H18zM61 18h17v25H61z" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".72"/>
+              <circle class="focus" cx="48" cy="30" r="7" fill="currentColor" opacity=".75"/>
+            </svg>
+            <span>居中对称</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="vertical_split" aria-pressed="false" title="垂直分屏">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M48 9v42" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".6"/>
+              <path d="M14 17h24v26H14zM58 17h24v26H58z" fill="currentColor" opacity=".12"/>
+              <circle class="focus" cx="48" cy="30" r="7" fill="currentColor" opacity=".75"/>
+            </svg>
+            <span>垂直分屏</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="radial_focus" aria-pressed="false" title="放射与汇聚">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <circle cx="48" cy="30" r="20" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 2" opacity=".55"/>
+              <circle cx="48" cy="30" r="13" fill="none" stroke="currentColor" stroke-width="1" opacity=".55"/>
+              <path d="M48 10v8M48 42v8M28 30h8M60 30h8M34 16l5 6M62 16l-5 6M34 44l5-6M62 44l-5-6" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".75"/>
+              <circle class="focus" cx="48" cy="30" r="5" fill="currentColor" opacity=".85"/>
+            </svg>
+            <span>放射与汇聚</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="editorial_poster" aria-pressed="false" title="杂志海报">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <rect class="focus" x="15" y="16" width="25" height="28" rx="2" fill="currentColor" opacity=".65"/>
+              <path d="M50 19h27M50 27h20M50 35h27M50 43h14" fill="none" stroke="currentColor" stroke-width="2" opacity=".65"/>
+            </svg>
+            <span>杂志海报</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="collage_panels" aria-pressed="false" title="拼贴分格">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M12 13h30v16H12zM46 13h17v34H46zM67 13h17v16H67zM67 33h17v14H67z" fill="currentColor" opacity=".15"/>
+              <circle class="focus" cx="55" cy="30" r="6" fill="currentColor" opacity=".8"/>
+            </svg>
+            <span>拼贴分格</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="framed_depth" aria-pressed="false" title="框景纵深">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M16 52V13h19M80 52V13H61" fill="none" stroke="currentColor" stroke-width="4" opacity=".6"/>
+              <circle class="focus" cx="48" cy="32" r="7" fill="currentColor" opacity=".8"/>
+              <path d="M28 47c6-5 12-8 20-8s14 3 20 8M38 24l10 8 10-8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 2"/>
+            </svg>
+            <span>框景纵深</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="negative_space" aria-pressed="false" title="偏置留白">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <circle class="focus" cx="27" cy="31" r="8" fill="currentColor" opacity=".8"/>
+              <path d="M42 31h34M70 25l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".55"/>
+              <path d="M42 13h34v36H42" fill="none" stroke="currentColor" stroke-width=".9" stroke-dasharray="2 3" opacity=".35"/>
+            </svg>
+            <span>偏置留白</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="diagonal_force" aria-pressed="false" title="对角动势">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M17 46L79 14" fill="none" stroke="currentColor" stroke-width="2" opacity=".5"/>
+              <circle class="focus" cx="62" cy="22" r="8" fill="currentColor" opacity=".8"/>
+              <circle cx="31" cy="40" r="4" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            </svg>
+            <span>对角动势</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="scale_contrast" aria-pressed="false" title="尺度反差">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <circle cx="38" cy="30" r="22" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".7"/>
+              <circle class="focus" cx="70" cy="42" r="5" fill="currentColor" opacity=".85"/>
+              <path d="M62 39l4 4" fill="none" stroke="currentColor" stroke-width="1" opacity=".6"/>
+            </svg>
+            <span>尺度反差</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="edge_crop" aria-pressed="false" title="边缘裁切">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <circle class="focus" cx="84" cy="31" r="21" fill="currentColor" opacity=".72"/>
+              <path d="M63 18c5 8 5 18 0 26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2" opacity=".65"/>
+              <path d="M50 31h9M55 27l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".6"/>
+            </svg>
+            <span>边缘裁切</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="repeat_rhythm" aria-pressed="false" title="重复阵列">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M19 18h11v11H19zM34 18h11v11H34zM49 18h11v11H49zM64 18h11v11H64zM19 34h11v11H19zM34 34h11v11H34zM64 34h11v11H64z" fill="currentColor" opacity=".16"/>
+              <rect class="focus" x="49" y="34" width="11" height="11" fill="currentColor" opacity=".82"/>
+            </svg>
+            <span>重复阵列</span>
+          </button>
+          <button type="button" class="composition-option" data-composition="horizontal_bands" aria-pressed="false" title="横向层带">
+            <svg viewBox="0 0 96 60" aria-hidden="true">
+              <path d="M8 8h80v44H8z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M9 22h78M9 37h78" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".55"/>
+              <path d="M9 10h78v11H9zM9 23h78v13H9zM9 38h78v13H9z" fill="currentColor" opacity=".08"/>
+              <circle class="focus" cx="58" cy="31" r="6" fill="currentColor" opacity=".82"/>
+              <path d="M58 37v8" fill="none" stroke="currentColor" stroke-width="1.2" opacity=".6"/>
+            </svg>
+            <span>横向层带</span>
+          </button>
+        </div>
+        <select id="composition" class="hidden" aria-hidden="true" tabindex="-1">
+          <option value="auto" selected>自动艺术构图</option>
           <option value="preserve">保留已有构图</option>
-          <option value="negative_space">偏置与留白</option>
-          <option value="diagonal">对角线与动势</option>
-          <option value="framing">框景与空间层次</option>
-          <option value="geometric">几何秩序与节奏</option>
+          <option value="centered_symmetry">居中对称</option>
+          <option value="vertical_split">垂直分屏</option>
+          <option value="radial_focus">放射与汇聚</option>
+          <option value="editorial_poster">杂志海报</option>
+          <option value="collage_panels">拼贴分格</option>
+          <option value="framed_depth">框景纵深</option>
+          <option value="negative_space">偏置留白</option>
+          <option value="diagonal_force">对角动势</option>
+          <option value="scale_contrast">尺度反差</option>
+          <option value="edge_crop">边缘裁切</option>
+          <option value="repeat_rhythm">重复阵列</option>
+          <option value="horizontal_bands">横向层带</option>
         </select>
         <div class="hint" style="margin-top:6px">生成与润色按题材设计焦点、光色和材质。明确的动作、机位与画幅优先；反推保留原图，迭代按反馈修改。</div>
       </div>
@@ -670,6 +828,9 @@ function setTab(tab, reveal = false) {
   state.tab = tab;
   $('cabinetCard').classList.toggle('hidden', !['gen', 'refine'].includes(tab));
   $('composition').disabled = !['gen', 'refine'].includes(tab);
+  document.querySelectorAll('.composition-option').forEach((option) => {
+    option.disabled = $('composition').disabled;
+  });
   document.querySelectorAll('.tab').forEach((t) => {
     t.classList.toggle('on', t.dataset.tab === tab);
   });
@@ -684,6 +845,18 @@ function setTab(tab, reveal = false) {
 }
 document.querySelectorAll('.tab').forEach((t) => {
   if (t.dataset.tab) t.onclick = () => setTab(t.dataset.tab);
+});
+
+document.querySelectorAll('.composition-option').forEach((option) => {
+  option.onclick = () => {
+    if (option.disabled) return;
+    const select = $('composition');
+    const value = option.dataset.composition;
+    select.querySelector(`option[value="${value}"]`).selected = true;
+    document.querySelectorAll('.composition-option').forEach((item) => {
+      item.setAttribute('aria-pressed', String(item === option));
+    });
+  };
 });
 
 // ── 相机雷达（几何与 VNCCS 一致）────────────────────────────────────────────

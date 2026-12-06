@@ -11,6 +11,7 @@ RUN npm ci --omit=dev --no-audit --no-fund
 # 每次都是 ERR_MODULE_NOT_FOUND + 容器无限重启。
 # 通配符以后加新模块不用再改这里。
 COPY *.js /app/
+COPY composition-*.json /app/
 COPY public /app/public
 COPY config.json rules.json /app/
 

@@ -1,0 +1,635 @@
+{
+  "version": 3,
+  "source": {
+    "name": "NIBBLEs user w1w4w2w3",
+    "url": "https://nibbles.deepghs.org/gallery?author=w1w4w2w3",
+    "scope": "构图结构偏好，不包含角色、服装、画风或具体场景复制"
+  },
+  "audit": {
+    "totalWorks": 317,
+    "availableThumbnails": 308,
+    "missingThumbnails": [
+      14,
+      21,
+      72,
+      146,
+      218,
+      275,
+      299,
+      309,
+      312
+    ],
+    "explicitCompositionCues": 69,
+    "withDominantStructure": 184,
+    "neutral": 124,
+    "insufficientEvidence": 9,
+    "singleImageReviewed": 15,
+    "method": "317 件完成逐作品证据分类与全量联系表查看，十二类代表样本人工复核。",
+    "limitations": [
+      "每件作品只记一个最可复用的主导结构；同时具有主轴、框景和汇聚结构的作品按主导结构归一类。",
+      "普通人物、环境人物和胸像等没有明确主导构图的 124 件记为 neutral，只进审计账本，不冒充十二类样本。",
+      "9 件平台缩略图 404 且提示词不足以判定主导结构的作品记为 insufficient_evidence，同样不进偏好库。",
+      "偏好库只抽象位置、线条、层次与视觉重心；具体人物、场景、文字和画风由用户需求决定。"
+    ]
+  },
+  "termBoundaries": {
+    "cameraTerms": [
+      "front view",
+      "low-angle shot",
+      "high-angle shot",
+      "top-down shot"
+    ],
+    "shotTerms": [
+      "close-up",
+      "medium shot",
+      "cowboy shot",
+      "full body",
+      "wide shot"
+    ],
+    "compositionTerms": [
+      "centered_symmetry",
+      "vertical_split",
+      "radial_focus",
+      "editorial_poster",
+      "collage_panels",
+      "framed_depth",
+      "negative_space",
+      "diagonal_force",
+      "scale_contrast",
+      "edge_crop",
+      "repeat_rhythm",
+      "horizontal_bands"
+    ]
+  },
+  "negativeWordsAllowed": false,
+  "families": [
+    {
+      "key": "centered_symmetry",
+      "label": "居中对称",
+      "summary": "以中轴、成对形状和稳定重心组织观看顺序。",
+      "instruction": "让主体沿画幅中轴建立左右呼应，利用场景已有的对称门窗、姿态、道具或明暗块面形成稳定焦点；中心区域承载主要动作，边缘用成对形状收束视线，保留自然的不完全对称细节。",
+      "samples": [
+        {
+          "index": 1,
+          "id": "QlM3H4Xe0hTS7zq4",
+          "evidence": "双手与黑洞分列上下，沿垂直中轴形成镜像式呼应；边缘并非严格对称。"
+        },
+        {
+          "index": 18,
+          "id": "UmP3OWSmoeJM29zi",
+          "evidence": "鸟居与水面倒影夹住中轴人物，灯带与石阶左右成对。"
+        },
+        {
+          "index": 97,
+          "id": "rmj9KDJD7OF-Uw2H",
+          "evidence": "教堂拱窗与人物中轴重合，两侧长椅形成透视对称。"
+        },
+        {
+          "index": 176,
+          "id": "c9JiCnuTt0N2Awvw",
+          "evidence": "全身角色居中，放射发丝左右展开。"
+        },
+        {
+          "index": 200,
+          "id": "_q-2Y0Q5F7S_O_LK",
+          "evidence": "暗红场景沿中轴分列亮部与人物，形成镜像张力。"
+        },
+        {
+          "index": 259,
+          "id": "aTwWJ7dzHZdaCoNI",
+          "evidence": "正面居中人物，猫耳与双马尾形成左右成对节奏。"
+        },
+        {
+          "index": 298,
+          "id": "O3KSYIm5VGbWnu1-",
+          "evidence": "白底角色与红黑轮廓围绕垂直中心展开。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 27,
+        "sampleCount": 7,
+        "basis": "提示词对称线索与代表缩略图复核，已剔除仅有人物居中、边缘不呼应的样本",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "vertical_split",
+      "label": "垂直分屏",
+      "summary": "以中央边界组织左右两套空间、色彩或叙事。",
+      "instruction": "用接近画面中线的空间边界、光暗分区或两组成对主体建立左右对照；两侧各自保留清楚的轮廓与动作，分界处安排核心接触、目光或形状咬合，让画面在对照中形成一个完整事件。",
+      "samples": [
+        {
+          "index": 43,
+          "id": "g59pGHM2TUCNak0S",
+          "evidence": "黑红与黑白空间在中央人物边界相接，左右各成一套光色。"
+        },
+        {
+          "index": 45,
+          "id": "xTS4tKtuMqB47FXA",
+          "evidence": "冷白形体与红色焰形分列人物两侧，形成等量对照。"
+        },
+        {
+          "index": 46,
+          "id": "PugLe3LRPGdPQ-uX",
+          "evidence": "左右明暗场由中央动作线和人物轮廓连接。"
+        },
+        {
+          "index": 172,
+          "id": "DXVQykPZelhf40co",
+          "evidence": "黑色机械与红色触须在中轴分界，左右形体系互补。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 6,
+        "sampleCount": 4,
+        "basis": "左右二元对立线索与整组缩略图复核",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "radial_focus",
+      "label": "放射与汇聚",
+      "summary": "让线条、环形或螺旋把视线收向单一核心。",
+      "instruction": "把主体或叙事焦点放在汇聚中心，用场景已有的放射线、环形轨道、螺旋路径或透视边收束视线；中心保留清晰可读的轮廓，外围形状逐层展开，形成向心或旋转的观看路径。",
+      "samples": [
+        {
+          "index": 74,
+          "id": "3tLZ9J6gBf9Rzsu-",
+          "evidence": "白色环形建筑逐层向人物汇聚。"
+        },
+        {
+          "index": 80,
+          "id": "D1BHYHtDhUMO8NJ7",
+          "evidence": "机械环、灯串与人物形成螺旋上升中心。"
+        },
+        {
+          "index": 92,
+          "id": "jGoaixYJGK9F8T1d",
+          "evidence": "水母与光点围绕人物建立环形路径。"
+        },
+        {
+          "index": 107,
+          "id": "xDIapK5uo74AVspI",
+          "evidence": "碎片、光束与装甲轮廓共同围绕中央胸甲汇聚。"
+        },
+        {
+          "index": 139,
+          "id": "7HruKJws8tHRTnwy",
+          "evidence": "强烈顶光与放射光束把视线收向中央小体量主体。"
+        },
+        {
+          "index": 166,
+          "id": "jV0-n5EH9t2QtNv8",
+          "evidence": "丝带与圆形装置围绕角色形成旋转中心。"
+        },
+        {
+          "index": 283,
+          "id": "7bo6jVL1pl3HHSvF",
+          "evidence": "双人动作与放射光束在同一中心交汇。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 42,
+        "sampleCount": 7,
+        "basis": "螺旋、环形与向心线索；107 为单张复核补充，98 因只是纵深透视已移出",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "editorial_poster",
+      "label": "杂志海报",
+      "summary": "把人物、标题和图形秩序组织成平面编辑设计。",
+      "instruction": "把画面组织成杂志内页、电影海报或宣传封面的平面秩序，用清楚的标题区、成组文字、几何色块和留边建立层级；人物与文字保持可读的大小关系，标题方向、基线和对齐方式服务主体姿态。",
+      "samples": [
+        {
+          "index": 11,
+          "id": "M3StUaRtfs0VWmWC",
+          "evidence": "竖向海报边框、装饰标题与角色形成封面层级。"
+        },
+        {
+          "index": 12,
+          "id": "BW6tu-vxeLCtFLeq",
+          "evidence": "白色页面、顶部标题与居中角色形成杂志封面。"
+        },
+        {
+          "index": 16,
+          "id": "jEidyC9lnerP5e8S",
+          "evidence": "大字标题、荧光十字与人物组成封面版式。"
+        },
+        {
+          "index": 17,
+          "id": "xUKv6uw2L_YBcvJf",
+          "evidence": "游戏宣传图使用角标、主标题与底部信息带。"
+        },
+        {
+          "index": 25,
+          "id": "muDM5a7HFHg_m7BO",
+          "evidence": "横向海报由人物、树形留白和居中标题分区。"
+        },
+        {
+          "index": 196,
+          "id": "N_joEHXb5Jy4xv2_",
+          "evidence": "高对比标题压在发光人物与暗底上。"
+        },
+        {
+          "index": 198,
+          "id": "NdcBeunokALL_uAp",
+          "evidence": "粗黑标题带压在人物与翼形之上，属海报排版而非中轴对称。"
+        },
+        {
+          "index": 277,
+          "id": "zN_t3MXPMia54QMP",
+          "evidence": "角色与蓝黑几何信息块形成封面式网格。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 28,
+        "sampleCount": 8,
+        "basis": "标题、封面、海报线索与代表缩略图复核；198 由居中改归此类",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "collage_panels",
+      "label": "拼贴分格",
+      "summary": "以多个画格、切片或照片块组织多段信息。",
+      "instruction": "将画面组织成两到多个清楚可读的画格、切片或照片块，每格保留独立的动作或空间，并用统一色温、边缘节奏或重复主体把各格连成同一主题；核心人物跨格出现时保持身份、服装和接触关系连续。",
+      "samples": [
+        {
+          "index": 24,
+          "id": "QsQ_90vNygXo0GON",
+          "evidence": "两幅黑白画面并置，以重复角色建立双联关系。"
+        },
+        {
+          "index": 57,
+          "id": "XGbWoOSRePYKj8Q2",
+          "evidence": "城市照片块与人物切片交错，底图上形成照片拼贴。"
+        },
+        {
+          "index": 58,
+          "id": "C8-rR5YhfvpmmPtX",
+          "evidence": "四块风景切片以十字缝隙拼接，中央人物跨格出现。"
+        },
+        {
+          "index": 59,
+          "id": "oIlJU9IsX7H5cg6V",
+          "evidence": "红色底上的多块山景切片，边缘节奏统一。"
+        },
+        {
+          "index": 82,
+          "id": "FHsDUm_KRX21SmME",
+          "evidence": "方形照片块围绕中央人物形成马赛克。"
+        },
+        {
+          "index": 93,
+          "id": "O2V2O7O8AX6JJA7K",
+          "evidence": "多个高反差角色画面沿横向切片并置。"
+        },
+        {
+          "index": 310,
+          "id": "OVcfqZqam4EGY6HZ",
+          "evidence": "多张照片块围绕中心人物排布，属拼贴分格。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 10,
+        "sampleCount": 7,
+        "basis": "分格、切片、双联线索；282 为普通单幅肖像已移出，补入 57/58/59/310",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "framed_depth",
+      "label": "框景纵深",
+      "summary": "用前中后景的开口、遮挡与尺度建立空间。",
+      "instruction": "用场景已有的门框、窗框、拱券、枝叶或建筑开口形成近景边界，把核心动作放在中景的清楚区域，再以远景的方向、明度和尺度延伸空间；前景边缘服务遮挡和纵深，核心接触点保持完整可读。",
+      "samples": [
+        {
+          "index": 23,
+          "id": "B0gvriSZbXm7XSjr",
+          "evidence": "拱形结构包住人物，并以柱列延伸纵深。"
+        },
+        {
+          "index": 41,
+          "id": "KVNduWdWFYQFQOz1",
+          "evidence": "隧道壁与顶部灯带形成向前推进的框景。"
+        },
+        {
+          "index": 49,
+          "id": "KD2T3ig4a9-msxYQ",
+          "evidence": "拱门与柱影形成近景开口，人物在中景，后方花园延伸。"
+        },
+        {
+          "index": 104,
+          "id": "YQ3Jt3zWCEyKwEca",
+          "evidence": "圆形装置包住人物与风景，内外部形成空间套层。"
+        },
+        {
+          "index": 295,
+          "id": "bE_5rlQFZDlaJbI-",
+          "evidence": "六边形发光边框与室内植物形成框景，人物被围在中央。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 10,
+        "sampleCount": 5,
+        "basis": "框景、门洞、隧道与建筑开口线索",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "negative_space",
+      "label": "偏置留白",
+      "summary": "以连续空域和明度差突出小体量主体。",
+      "instruction": "将主体放在明确的偏置位置，并保留大面积连续空域承载视线、动作方向或呼吸感；让主体轮廓、材质和细节在空域衬托下保持清楚，用少量辅助形状与明暗变化控制平衡。",
+      "samples": [
+        {
+          "index": 61,
+          "id": "6xuK5PM8Ae9XkeWs",
+          "evidence": "海面与天空的大面积连续色块托住小体量人物。"
+        },
+        {
+          "index": 62,
+          "id": "k3u3CXrk56BPuAxF",
+          "evidence": "高亮海面围绕主体，形成安静而开阔的边界。"
+        },
+        {
+          "index": 101,
+          "id": "H3WWmZzfg-NtRL7G",
+          "evidence": "浅灰背景与偏置人物形成克制留白。"
+        },
+        {
+          "index": 145,
+          "id": "oSNZ1ejs5P8ASlB4",
+          "evidence": "纯黑背景与右侧小体量人物，空域承担全部呼吸感。"
+        },
+        {
+          "index": 188,
+          "id": "r_G9jyq9p-RBLr3w",
+          "evidence": "极简深色背景上的细长全身角色，几乎全空。"
+        },
+        {
+          "index": 240,
+          "id": "IrUx1BJFEyAp_eoz",
+          "evidence": "白色背景与左侧人物，右侧完全留给空域。"
+        },
+        {
+          "index": 268,
+          "id": "V7jU4HXN58W-yvC6",
+          "evidence": "白色背景上的单侧人物与少量道具，留白占主导。"
+        },
+        {
+          "index": 278,
+          "id": "HzmBxWZs0BnfQMvz",
+          "evidence": "粉红纯色背景与偏置人物，空域形状干净。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 15,
+        "sampleCount": 8,
+        "basis": "留白提示词与整组缩略图复核；这是构图技术名，不是负面提示词",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "diagonal_force",
+      "label": "对角动势",
+      "summary": "用斜轴组织动势，并让 X 形交叉的交点承担动作焦点。",
+      "instruction": "让主体动作方向、道具或空间边线沿同一条对角轴延伸，以次要形体稳定重心，并在前进方向保留空间；对角线由可见动作、光带、道具或环境结构自然形成，关节、接触与透视保持真实。画面需要两条斜轴时可以形成 X 形交叉，让光带、肢体或道具在交点承担动作与视觉焦点；交叉线由可见结构自然形成，交点附近的主体轮廓与接触关系保持清楚。",
+      "samples": [
+        {
+          "index": 48,
+          "id": "mBe5_JXPeNxuT8qC",
+          "evidence": "主体与色块沿左下到右上斜轴延伸，空域配合动势。"
+        },
+        {
+          "index": 55,
+          "id": "hv_xi_KU7riPUfsu",
+          "evidence": "红黑形体沿斜向切开画面，动势与边缘同轴。"
+        },
+        {
+          "index": 60,
+          "id": "3auVjtAB13DPC0kj",
+          "evidence": "黑白笔触与红色形体沿同一条斜轴展开。"
+        },
+        {
+          "index": 64,
+          "id": "ve9HkxpSSvAPYcSe",
+          "evidence": "人物前倾动作与蓝绿光带共享斜轴。"
+        },
+        {
+          "index": 66,
+          "id": "E-vOuNK-GQbR5ESS",
+          "evidence": "两条斜轴在画面交点相接，光带与动作共同形成 X 形焦点。"
+        },
+        {
+          "index": 73,
+          "id": "OlmuyThMx_kHrozq",
+          "evidence": "武器与人物视线沿对角线指向画外。"
+        },
+        {
+          "index": 99,
+          "id": "mtXgGhqbgo_Ko4VA",
+          "evidence": "巨剑与螺旋光带共同形成左下到右上的主轴。"
+        },
+        {
+          "index": 113,
+          "id": "oZdH_AhEdiGZMq-v",
+          "evidence": "长兵器、肢体与红白轨迹组成多条平行斜线。"
+        },
+        {
+          "index": 192,
+          "id": "DeKH55i0mDfHqgN7",
+          "evidence": "披风与武器沿对角线展开，人物落在斜轴中段。"
+        },
+        {
+          "index": 270,
+          "id": "YL10HlI782nFKLk8",
+          "evidence": "肢体与环境结构构成双斜轴，交点在主体动作附近。"
+        },
+        {
+          "index": 285,
+          "id": "1a3BRrG1tZjHk2iQ",
+          "evidence": "两条光轨交叉，交点承担主体与视觉重心。"
+        },
+        {
+          "index": 293,
+          "id": "kBZRx7bvWvqc-CN6",
+          "evidence": "交叉斜线由可见结构自然形成，主体轮廓在交点附近保持清楚。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 24,
+        "sampleCount": 12,
+        "basis": "对角线、双斜轴与 X 形交叉线索；066、270、285 由其他结构改归此类，293 为原有 X 样本",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "scale_contrast",
+      "label": "尺度反差",
+      "summary": "用主体与环境、形体或符号的尺度差建立视觉重心。",
+      "instruction": "把主体与巨大形体、环境或符号的尺度差作为视觉重心。清楚呈现大形轮廓和它占据画面的比例，让较小主体承担尺度参照，并通过接触、朝向或明暗关系说明两者同处一个空间；大小关系服务叙事，透视与承重保持真实。",
+      "samples": [
+        {
+          "index": 2,
+          "id": "ekMqN-AXAPken4w0",
+          "evidence": "宏大天体占据主体尺度，小体量焦点以俯视空间和比例差形成参照。"
+        },
+        {
+          "index": 79,
+          "id": "lKG_NbKoqYWJ6PZ1",
+          "evidence": "巨大荷叶覆盖为穹顶，娇小人物以轮廓和朝向显示身处同一空间。"
+        },
+        {
+          "index": 95,
+          "id": "ZlKehBjlJucc6rcr",
+          "evidence": "人物掌中的恒星系统与身体尺度形成极强大小反差。"
+        },
+        {
+          "index": 141,
+          "id": "4lJmfZqyLphYX3rb",
+          "evidence": "海报上下镜像中，人物与标题、形体以尺寸差构成主次。"
+        },
+        {
+          "index": 232,
+          "id": "TPC1zfNhVMrbpfWk",
+          "evidence": "巨大形体和较小主体以轮廓比例、接触与朝向建立尺度参照。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 5,
+        "sampleCount": 5,
+        "basis": "提示词明确的大形与小主体尺度差；5 件均以巨物轮廓和参照关系作为主导结构",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "edge_crop",
+      "label": "边缘裁切",
+      "summary": "让关键动作越过画框，以贴身裁切形成临场感。",
+      "instruction": "让主体或关键动作有意越过画框，以局部、贴身裁切建立临场感；裁切边与主体的面部、手部、道具或动作方向咬合，画外方向承担视觉延伸，框内保留足够轮廓和接触信息说明正在发生什么。",
+      "samples": [
+        {
+          "index": 37,
+          "id": "AaG1mdrxq7E_Wm8H",
+          "evidence": "倾斜近景让关键形体和动作越过画框，以局部裁切放大现场感。"
+        },
+        {
+          "index": 47,
+          "id": "oTvHp9ILVcOZwojU",
+          "evidence": "成对形体在中线相接，局部越过边缘，以贴身裁切强化共生关系。"
+        },
+        {
+          "index": 71,
+          "id": "rti1gnwFRCopnfqv",
+          "evidence": "主体以局部裁切越过画框，保留框内动作方向与接触线索。"
+        },
+        {
+          "index": 118,
+          "id": "BNIvGQnZx7ctV9Sd",
+          "evidence": "人物与道具贴近画框边缘，局部裁切承担画外延伸。"
+        },
+        {
+          "index": 130,
+          "id": "KFJaPm6kgVDDT-fx",
+          "evidence": "关键动作越过边框，框内轮廓说明正在发生的接触与方向。"
+        },
+        {
+          "index": 132,
+          "id": "N5WcyJ6TT8F_aDCE",
+          "evidence": "主体局部越过画框，边缘与面部和动作方向咬合。"
+        },
+        {
+          "index": 134,
+          "id": "PpraVgClw-mbaftc",
+          "evidence": "近距裁切把关键动作推到画框边缘，保留框内轮廓。"
+        },
+        {
+          "index": 205,
+          "id": "dJAdJTx0B01v0LvF",
+          "evidence": "主体以局部越过边缘的裁切成为视觉重心。"
+        },
+        {
+          "index": 217,
+          "id": "6EPQdQrcDLtxHWwC",
+          "evidence": "动作沿画框边缘展开，画外方向形成视觉延伸。"
+        },
+        {
+          "index": 225,
+          "id": "NC_azupI3m8DRLnu",
+          "evidence": "人物与道具的局部越过画框，以贴身裁切强化临场感。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 10,
+        "sampleCount": 10,
+        "basis": "主体、面部或关键动作越过画框的裁切线索；保留框内足以理解动作的轮廓与接触信息",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "repeat_rhythm",
+      "label": "重复阵列",
+      "summary": "用重复元素建立节拍，以一处变化形成焦点。",
+      "instruction": "用人物、面孔、物件或形状的重复、等距、缩放或错位形成节拍，让阵列中的一处变化成为视觉焦点；统一朝向、间距或明暗建立节奏，各元素的身份、数量和接触关系保持清楚。",
+      "samples": [
+        {
+          "index": 29,
+          "id": "nq6_OSynNODuJB61",
+          "evidence": "多个面部切片横向重复，以疏密和尺寸变化形成节拍。"
+        },
+        {
+          "index": 75,
+          "id": "HOxL3UfomcG-6fuj",
+          "evidence": "成排人物以统一朝向与间距形成横向节拍，一处变化成为焦点。"
+        },
+        {
+          "index": 115,
+          "id": "Y-848hhdCr8XCx4U",
+          "evidence": "环形机械结构重复展开，以节奏把视线引向中心人物。"
+        },
+        {
+          "index": 258,
+          "id": "jnN8TI0wXip58d3Q",
+          "evidence": "重复形体按等距和缩放排列，以局部变化形成视觉焦点。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 4,
+        "sampleCount": 4,
+        "basis": "人物、面孔或物件的重复与节奏线索；075 由普通群像改归重复阵列",
+        "negativeWordsAllowed": false
+      }
+    },
+    {
+      "key": "horizontal_bands",
+      "label": "横向层带",
+      "summary": "用横向层带组织空间，让主体跨越或由层带承托。",
+      "instruction": "用地面、水面、天空、桌面、台阶或明暗带建立横向层次，让主体跨越层带或由其中一条层带承托；各层带以尺度、色温或清晰度形成前后关系，横向边界服务主体位置和动作。",
+      "samples": [
+        {
+          "index": 50,
+          "id": "yx5O9uSL3xNH06vo",
+          "evidence": "窗框、室内前景与窗外远景形成横向层带，人物位于交界处。"
+        },
+        {
+          "index": 88,
+          "id": "IBjJuk24QND026_S",
+          "evidence": "车厢座椅、扶手与车窗建立多条横向层带，纵深沿走道展开。"
+        },
+        {
+          "index": 294,
+          "id": "puvXojI2B9oJezhy",
+          "evidence": "地面、主体与背景形成横向层次，主体由其中一条层带承托。"
+        }
+      ],
+      "evidence": {
+        "ledgerCount": 3,
+        "sampleCount": 3,
+        "basis": "地面、天空、水面、桌面或明暗带的横向分层线索；主体跨越层带或由一条层带承托",
+        "negativeWordsAllowed": false
+      }
+    }
+  ]
+}

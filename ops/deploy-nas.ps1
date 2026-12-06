@@ -5,7 +5,8 @@ param(
     [string]$NasUser='root',
     [string]$RemoteRoot='/vol1/1000/apps/prompt-lab',
     [string]$PythonPackageIndex='https://mirrors.aliyun.com/pypi/simple',
-    [string]$ArtifactDirectory=(Join-Path $env:TEMP 'prompt-lab-deploy')
+    [string]$ArtifactDirectory=(Join-Path $env:TEMP 'prompt-lab-deploy'),
+    [switch]$DryRun
 )
 $ErrorActionPreference='Stop'
 if($NasHost -notmatch '^[a-zA-Z0-9.-]+$' -or $NasUser -notmatch '^[a-zA-Z0-9_-]+$' -or $RemoteRoot -notmatch '^/vol[0-9]+/[a-zA-Z0-9_./-]+$' -or ($RemoteRoot -split '/') -contains '..') { throw 'Invalid deployment destination' }
@@ -15,7 +16,8 @@ $services=if($Service -eq 'all'){@('wd14','web')}else{@($Service)}
 $files=[Collections.Generic.List[string]]::new()
 foreach($item in $services){
     $folder=Join-Path $repoRoot $item
-    Get-ChildItem -LiteralPath $folder -File -Force | Where-Object {$_.Name -match '\.(js|mjs|py)$' -or $_.Name -in @('Dockerfile','.dockerignore','docker-compose.yml','package.json','package-lock.json','requirements.txt')} | ForEach-Object {$files.Add("$item/$($_.Name)")}
+    # config.json / rules.json 是 NAS 上的受保护配置，绝不能由本地源码覆盖。
+    Get-ChildItem -LiteralPath $folder -File -Force | Where-Object {($_.Name -match '\.(js|py)$' -or $_.Name -like 'composition-*.json' -or $_.Name -in @('Dockerfile','.dockerignore','docker-compose.yml','package.json','package-lock.json','requirements.txt')) -and $_.Name -notlike 'test-*' -and $_.Name -notin @('config.json','rules.json')} | ForEach-Object {$files.Add("$item/$($_.Name)")}
     if($item -eq 'web'){
         & git -C $repoRoot ls-files --cached --others --exclude-standard -- web/public | ForEach-Object {
             if(Test-Path -LiteralPath (Join-Path $repoRoot $_) -PathType Leaf){$files.Add($_)}
@@ -29,13 +31,40 @@ $fingerprint=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Te
 $version='r-'+[DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyyMMddHHmmss')+'-'+$fingerprint.Substring(0,10)
 $revision=(& git -C $repoRoot rev-parse HEAD).Trim()
 if((& git -C $repoRoot status --porcelain)){ $revision+='-dirty' }
+$release="$RemoteRoot/.releases/$version"
+$sshOptions=@('-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-p',"$SshPort")
+$target="${NasUser}@${NasHost}"
+if($DryRun){
+    $remoteDryRun=@'
+set -eu
+root=$1
+services=$2
+test -d "$root"
+test "$(readlink -f "$root")" = "$root"
+for service in $services; do
+  test -d "$root/$service"
+  test -f "$root/$service/docker-compose.yml"
+  docker inspect "prompt-lab-$service" --format '{{.Name}}|image={{.Image}}|health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|restarts={{.RestartCount}}'
+done
+for file in web/config.json web/rules.json web/.env; do
+  if [ -e "$root/$file" ]; then printf 'protected|%s|present\n' "$file"; else printf 'protected|%s|absent\n' "$file"; fi
+done
+if [ -d "$root/web/data" ]; then printf 'protected|web/data|present\n'; else printf 'protected|web/data|absent\n'; fi
+'@
+    $remoteDryRun=$remoteDryRun.Replace("`r`n","`n")
+    $remoteDryRun | & ssh @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$($services -join ' ')'"
+    if($LASTEXITCODE -ne 0){throw 'Read-only deployment preflight failed'}
+    Write-Output "DRY RUN ONLY: no archive, release directory, upload, image build or container change"
+    Write-Output "Destination ${target}:${RemoteRoot}; services $($services -join ',')"
+    Write-Output "Planned version $version; revision $revision; source $($fingerprint.Substring(0,12))"
+    Write-Output "Planned rollback $release/rollback.sh"
+    $files | ForEach-Object {Write-Output "PLAN $_"}
+    exit 0
+}
 New-Item -ItemType Directory -Path $ArtifactDirectory -Force | Out-Null
 $archive=Join-Path $ArtifactDirectory "$version.tar.gz"
 & tar -czf $archive -C $repoRoot @files
 if($LASTEXITCODE -ne 0){throw 'Source archive failed'}
-$release="$RemoteRoot/.releases/$version"
-$sshOptions=@('-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-p',"$SshPort")
-$target="${NasUser}@${NasHost}"
 & ssh @sshOptions $target "set -eu; test -d '$RemoteRoot'; umask 077; mkdir -p '$release'; test `"`$(readlink -f '$RemoteRoot')`" = '$RemoteRoot'; test `"`$(readlink -f '$release')`" = '$release'; chmod 700 '$release'"
 if($LASTEXITCODE -ne 0){throw 'Remote staging failed'}
 & scp -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -P $SshPort $archive "${target}:$release/incoming.tar.gz"

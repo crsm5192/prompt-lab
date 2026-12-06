@@ -1,4 +1,5 @@
 // 构图偏好只引导未指定的视觉选择；具体场景、动作、机位和画幅始终优先。
+// composition-library.json 保存来源、样本、确认度和使用边界。
 export const COMPOSITION_MODES = Object.freeze({
   auto: {
     label: '自动艺术构图',
@@ -8,26 +9,77 @@ export const COMPOSITION_MODES = Object.freeze({
     label: '保留已有构图',
     instruction: '保留原有主体位置、景别、机位、画幅、遮挡和视线走向。用原有布局中的明暗层次、边缘控制、局部色彩与材质提升完成度，不重排画面。',
   },
+  centered_symmetry: {
+    label: '居中对称',
+    instruction: '让主体沿画幅中轴建立左右呼应，利用场景已有的对称门窗、姿态、道具或明暗块面形成稳定焦点；中心区域承载主要动作，边缘用成对形状收束视线，保留自然的不完全对称细节。',
+  },
+  vertical_split: {
+    label: '垂直分屏',
+    instruction: '用接近画面中线的空间边界、光暗分区或两组成对主体建立左右对照；两侧各自保留清楚的轮廓与动作，分界处安排核心接触、目光或形状咬合，让画面在对照中形成一个完整事件。',
+  },
+  radial_focus: {
+    label: '放射与汇聚',
+    instruction: '把主体或叙事焦点放在汇聚中心，用场景已有的放射线、环形轨道、螺旋路径或透视边收束视线；中心保留清晰可读的轮廓，外围形状逐层展开，形成向心或旋转的观看路径。',
+  },
+  editorial_poster: {
+    label: '杂志海报',
+    instruction: '把画面组织成杂志内页、电影海报或宣传封面的平面秩序，用清楚的标题区、成组文字、几何色块和留边建立层级；人物与文字保持可读的大小关系，标题方向、基线和对齐方式服务主体姿态。',
+  },
+  collage_panels: {
+    label: '拼贴分格',
+    instruction: '将画面组织成两到多个清楚可读的画格、切片或照片块，每格保留独立的动作或空间，并用统一色温、边缘节奏或重复主体把各格连成同一主题；核心人物跨格出现时保持身份、服装和接触关系连续。',
+  },
+  framed_depth: {
+    label: '框景纵深',
+    instruction: '用场景已有的门框、窗框、拱券、枝叶或建筑开口形成近景边界，把核心动作放在中景的清楚区域，再以远景的方向、明度和尺度延伸空间；前景边缘服务遮挡和纵深，核心接触点保持完整可读。',
+  },
   negative_space: {
-    label: '偏置与留白',
-    instruction: '在硬约束允许的范围内偏置主体，给视线或动作方向留下呼吸空间；用主体与空白区域的尺寸和明暗对比取得平衡。留白有明确位置与形状，不等于清空用户要求的环境。',
+    label: '偏置留白',
+    instruction: '将主体放在明确的偏置位置，并保留大面积连续空域承载视线、动作方向或呼吸感；让主体轮廓、材质和细节在空域衬托下保持清楚，用少量辅助形状与明暗变化控制平衡。',
   },
-  diagonal: {
-    label: '对角线与动势',
-    instruction: '让动作线、道具或场景中的已有线条形成连贯对角动势，并以稳定的次要形体平衡重心；给运动方向留空间。保持人体关节和透视自然，不靠极端广角、歪地平线或夸张肢体制造动感。',
+  diagonal_force: {
+    label: '对角动势',
+    instruction: '让主体动作方向、道具或空间边线沿同一条对角轴延伸，以次要形体稳定重心，并在前进方向保留空间；对角线由可见动作、光带、道具或环境结构自然形成，关节、接触与透视保持真实。画面需要两条斜轴时可以形成 X 形交叉，让光带、肢体或道具在交点承担动作与视觉焦点；交叉线由可见结构自然形成，交点附近的主体轮廓与接触关系保持清楚。',
   },
-  framing: {
-    label: '框景与空间层次',
-    instruction: '用场景中已有的门窗、枝叶或建筑边缘形成框景，组织近、中、远景和前后尺度。保留真实遮挡关系，框景不压住关键动作与接触点；没有合适前景时通过空间和明度层次构图，不凭空加道具。',
+  scale_contrast: {
+    label: '尺度反差',
+    instruction: '把主体与巨大形体、环境或符号的尺度差作为视觉重心。清楚呈现大形轮廓和它占据画面的比例，让较小主体承担尺度参照，并通过接触、朝向或明暗关系说明两者同处一个空间；大小关系服务叙事，透视与承重保持真实。',
   },
-  geometric: {
-    label: '几何秩序与节奏',
-    instruction: '用已有形体的对齐、重复、间距和疏密组织画面，确定对称或非对称平衡，并让核心主体成为节奏中的停顿或重音。保持真实数量，不为重复图案复制人物或道具，不额外生成网格、边框或文字。',
+  edge_crop: {
+    label: '边缘裁切',
+    instruction: '让主体或关键动作有意越过画框，以局部、贴身裁切建立临场感；裁切边与主体的面部、手部、道具或动作方向咬合，画外方向承担视觉延伸，框内保留足够轮廓和接触信息说明正在发生什么。',
+  },
+  repeat_rhythm: {
+    label: '重复阵列',
+    instruction: '用人物、面孔、物件或形状的重复、等距、缩放或错位形成节拍，让阵列中的一处变化成为视觉焦点；统一朝向、间距或明暗建立节奏，各元素的身份、数量和接触关系保持清楚。',
+  },
+  horizontal_bands: {
+    label: '横向层带',
+    instruction: '用地面、水面、天空、桌面、台阶或明暗带建立横向层次，让主体跨越层带或由其中一条层带承托；各层带以尺度、色温或清晰度形成前后关系，横向边界服务主体位置和动作。',
   },
 })
 
+export const COMPOSITION_ALIASES = Object.freeze({
+  diagonal: 'diagonal_force',
+  framing: 'framed_depth',
+  scale: 'scale_contrast',
+  crop: 'edge_crop',
+  repeat: 'repeat_rhythm',
+  bands: 'horizontal_bands',
+})
+
+export function resolveComposition(value) {
+  if (Object.hasOwn(COMPOSITION_MODES, value)) return value
+  if (Object.hasOwn(COMPOSITION_ALIASES, value)) return COMPOSITION_ALIASES[value]
+  return null
+}
+
+export function isCompositionMode(value) {
+  return resolveComposition(value) !== null
+}
+
 export function qualityDirection(args = {}, mode = 'gen') {
-  const key = Object.hasOwn(COMPOSITION_MODES, args.composition) ? args.composition : 'auto'
+  const key = resolveComposition(args.composition) || 'auto'
   const selected = COMPOSITION_MODES[key]
   const lines = [
     '【画面精度与艺术设计】明确的身份、数量、服装、动作、左右手、物体、遮挡、镜头、画幅、光源和原有媒介优先于任何增强偏好；触发词原样保留。',

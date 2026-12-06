@@ -28,7 +28,7 @@ test('rule-provided family labels are escaped in selectable buttons', () => {
 
 test('composition selection is submitted for generation and refinement', async () => {
   const { document } = parseHTML(source)
-  document.querySelector('#composition option[value="diagonal"]').selected = true
+  document.querySelector('#composition option[value="scale_contrast"]').selected = true
   document.querySelector('#reasoningEffort option[value="high"]').selected = true
   const requests = []
   const state = { family: 'anima', cabinetIds: ['second', 'first'], cabinetModes: new Map() }
@@ -44,8 +44,8 @@ test('composition selection is submitted for generation and refinement', async (
   await vm.runInNewContext(code + '\nrun("gen");', context)
   await vm.runInNewContext(code + '\nrun("refine");', context)
   assert.equal(requests.length, 2)
-  assert.equal(requests[0].payload.composition, 'diagonal')
-  assert.equal(requests[1].payload.composition, 'diagonal')
+  assert.equal(requests[0].payload.composition, 'scale_contrast')
+  assert.equal(requests[1].payload.composition, 'scale_contrast')
   assert.ok(requests.every(r => r.payload.reasoningEffort === 'high'))
   assert.ok(requests.every(r => JSON.stringify(r.payload.cabinetSelection) === JSON.stringify([{ id: 'second', mode: 'prefix' }, { id: 'first', mode: 'blend' }])))
   assert.equal(requests.every(r => r.path === '/compose'), true)
@@ -88,6 +88,22 @@ test('composition controls are disabled for faithful reverse and local iteration
   assert.equal(document.getElementById('composition').disabled, true)
   vm.runInNewContext(code + '\nsetTab("gen");', context)
   assert.equal(document.getElementById('composition').disabled, false)
+})
+
+test('composition options use geometric previews and synchronize the submitted value', () => {
+  const { document } = parseHTML(source)
+  const options = [...document.querySelectorAll('.composition-option')]
+  assert.equal(options.length, 14)
+  assert.ok(options.every((option) => option.querySelector('svg')))
+  assert.equal(options.filter((option) => option.getAttribute('aria-pressed') === 'true').length, 1)
+  assert.equal(options.find((option) => option.getAttribute('aria-pressed') === 'true').getAttribute('data-composition'), document.getElementById('composition').value)
+
+  const context = { document, $: (id) => document.getElementById(id), state: {} }
+  const code = source.slice(source.indexOf("document.querySelectorAll('.composition-option').forEach((option) => {\r\n  option.onclick"), source.indexOf("// ── 相机雷达"))
+  vm.runInNewContext(code, context)
+  options.find((option) => option.dataset.composition === 'scale_contrast').click()
+  assert.equal(document.getElementById('composition').value, 'scale_contrast')
+  assert.deepEqual(options.map((option) => option.getAttribute('aria-pressed')), ['false', 'false', 'false', 'false', 'false', 'false', 'false', 'false', 'false', 'false', 'true', 'false', 'false', 'false'])
 })
 
 

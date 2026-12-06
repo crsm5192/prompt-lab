@@ -1,6 +1,6 @@
 import { fieldText, layoutInstruction } from './engine.js'
 import { normalizeLayoutOutput } from './moss-layout.js'
-import { COMPOSITION_MODES } from './art-direction.js'
+import { isCompositionMode } from './art-direction.js'
 import { nibblesIssues } from './nibbles.js'
 
 export function inputError(message) {
@@ -14,7 +14,7 @@ export function validateTask(payload, reverse = false) {
   }
   const mode = reverse ? 'reverse' : (payload.mode || 'gen')
   if (!['gen', 'refine', 'iterate', 'reverse'].includes(mode)) throw inputError('未知任务模式')
-  if (payload.composition !== undefined && !Object.hasOwn(COMPOSITION_MODES, payload.composition)) throw inputError('未知构图偏好')
+  if (payload.composition !== undefined && !isCompositionMode(payload.composition)) throw inputError('未知构图偏好')
   const required = mode === 'gen' ? ['brief'] : mode === 'refine' ? ['source']
     : mode === 'iterate' ? ['positive', 'feedback'] : []
   for (const key of required) {

@@ -12,8 +12,11 @@ import { validateOutput, validateTask, compileResultLayout } from './output.js'
 import { buildUser } from './engine.js'
 import { buildSystem } from './engine.js'
 import { reviewPrompt } from './prompt-quality.js'
+import { COMPOSITION_MODES, resolveComposition } from './art-direction.js'
 
 const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url)))
+const compositionLibrary = JSON.parse(readFileSync(new URL('./composition-library.json', import.meta.url)))
+const compositionLedger = JSON.parse(readFileSync(new URL('./composition-ledger.json', import.meta.url)))
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${server.address().port}`)))
 const close = (server) => new Promise((r) => { server.closeAllConnections?.(); server.close(r) })
 
@@ -138,10 +141,81 @@ test('all families receive spatial and art rules while keeping their output lang
   }
   const tags = buildUser({ familyKind: 'tag', brief: 'A violinist.', composition: 'diagonal' }, 'gen')
   assert.match(tags, /本族只输出短标签/)
-  assert.match(tags, /对角线与动势/)
+  assert.match(tags, /构图偏好「对角动势」/)
   const preserve = buildUser({ familyKind: 'NL', source: 'Centered watercolor portrait.', composition: 'preserve' }, 'refine')
   assert.match(preserve, /保留原有主体位置、景别、机位/)
   assert.match(preserve, /保留用户明确要求的非现实结构/)
+})
+
+test('composition library stays aligned with runtime modes and audited positive-only samples', () => {
+  const expectedCounts = {
+    centered_symmetry: 27,
+    vertical_split: 6,
+    radial_focus: 42,
+    editorial_poster: 28,
+    collage_panels: 10,
+    framed_depth: 10,
+    negative_space: 15,
+    diagonal_force: 24,
+    scale_contrast: 5,
+    edge_crop: 10,
+    repeat_rhythm: 4,
+    horizontal_bands: 3,
+  }
+  assert.equal(compositionLibrary.audit.totalWorks, 317)
+  assert.equal(compositionLibrary.negativeWordsAllowed, false)
+  assert.equal(compositionLibrary.families.length, 12)
+  assert.equal(compositionLedger.length, 317)
+  assert.equal(new Set(compositionLedger.map((work) => work.index)).size, 317)
+  assert.equal(new Set(compositionLedger.map((work) => work.id)).size, 317)
+  assert.ok(compositionLedger.every((work) => work.negativeWordsAllowed === false))
+  assert.deepEqual(Object.keys(expectedCounts).sort(), compositionLibrary.families.map((family) => family.key).sort())
+
+  const ledgerById = new Map(compositionLedger.map((work) => [work.id, work]))
+  const sampleIndexes = new Set()
+  const sampleIds = new Set()
+  let dominantCount = 0
+  let sampleCount = 0
+  for (const family of compositionLibrary.families) {
+    assert.ok(Object.hasOwn(COMPOSITION_MODES, family.key))
+    assert.equal(family.evidence.negativeWordsAllowed, false)
+    assert.equal(family.evidence.ledgerCount, expectedCounts[family.key])
+    assert.equal(family.evidence.sampleCount, family.samples.length)
+    assert.equal(COMPOSITION_MODES[family.key].instruction, family.instruction)
+    dominantCount += family.evidence.ledgerCount
+    sampleCount += family.samples.length
+    for (const sample of family.samples) {
+      assert.ok(Number.isInteger(sample.index) && sample.index > 0)
+      assert.ok(sample.id)
+      assert.ok(sample.evidence)
+      assert.equal(sampleIndexes.has(sample.index), false)
+      assert.equal(sampleIds.has(sample.id), false)
+      assert.equal(ledgerById.get(sample.id)?.index, sample.index)
+      assert.equal(ledgerById.get(sample.id)?.label, family.key)
+      sampleIndexes.add(sample.index)
+      sampleIds.add(sample.id)
+    }
+  }
+  assert.equal(dominantCount, compositionLibrary.audit.withDominantStructure)
+  assert.equal(sampleCount, 80)
+  const ledgerCounts = Object.fromEntries(Object.keys(expectedCounts).map((key) => [
+    key,
+    compositionLedger.filter((work) => work.label === key).length,
+  ]))
+  assert.deepEqual(ledgerCounts, expectedCounts)
+  assert.equal(compositionLedger.filter((work) => work.label === 'neutral').length, compositionLibrary.audit.neutral)
+  assert.equal(compositionLedger.filter((work) => work.label === 'insufficient_evidence').length, compositionLibrary.audit.insufficientEvidence)
+  assert.equal(compositionLedger.filter((work) => work.thumbnailAvailable).length, compositionLibrary.audit.availableThumbnails)
+  assert.equal(compositionLedger.filter((work) => work.promptCue).length, compositionLibrary.audit.explicitCompositionCues)
+  assert.equal(compositionLedger.filter((work) => work.reviewed).length, compositionLibrary.audit.singleImageReviewed)
+  assert.equal(resolveComposition('diagonal'), 'diagonal_force')
+  assert.equal(resolveComposition('framing'), 'framed_depth')
+  assert.equal(resolveComposition('scale'), 'scale_contrast')
+  assert.equal(resolveComposition('crop'), 'edge_crop')
+  assert.equal(resolveComposition('repeat'), 'repeat_rhythm')
+  assert.equal(resolveComposition('bands'), 'horizontal_bands')
+  assert.match(COMPOSITION_MODES.diagonal_force.instruction, /X 形交叉/)
+  assert.equal(resolveComposition('unknown'), null)
 })
 
 test('every model family uses a positive-only schema and preserves visual instructions', () => {
