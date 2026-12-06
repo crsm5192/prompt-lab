@@ -6,11 +6,13 @@ param(
     [string]$RemoteRoot='/vol1/1000/apps/prompt-lab',
     [string]$PythonPackageIndex='https://mirrors.aliyun.com/pypi/simple',
     [string]$ArtifactDirectory=(Join-Path $env:TEMP 'prompt-lab-deploy'),
+    [string]$SshpassPath,
     [switch]$DryRun
 )
 $ErrorActionPreference='Stop'
 if($NasHost -notmatch '^[a-zA-Z0-9.-]+$' -or $NasUser -notmatch '^[a-zA-Z0-9_-]+$' -or $RemoteRoot -notmatch '^/vol[0-9]+/[a-zA-Z0-9_./-]+$' -or ($RemoteRoot -split '/') -contains '..') { throw 'Invalid deployment destination' }
 if($PythonPackageIndex -notmatch '^https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]*$'){throw 'Invalid Python package index'}
+if($SshpassPath -and -not (Test-Path -LiteralPath $SshpassPath -PathType Leaf)){throw 'SshpassPath does not exist'}
 $repoRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $services=if($Service -eq 'all'){@('wd14','web')}else{@($Service)}
 $files=[Collections.Generic.List[string]]::new()
@@ -32,7 +34,13 @@ $version='r-'+[DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToStri
 $revision=(& git -C $repoRoot rev-parse HEAD).Trim()
 if((& git -C $repoRoot status --porcelain)){ $revision+='-dirty' }
 $release="$RemoteRoot/.releases/$version"
-$sshOptions=@('-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-p',"$SshPort")
+$batchMode=if($SshpassPath){'no'}else{'yes'}
+$sshCommand=if($SshpassPath){$SshpassPath}else{'ssh'}
+$scpCommand=if($SshpassPath){$SshpassPath}else{'scp'}
+$sshWrapper=if($SshpassPath){@('-e','ssh')}else{@()}
+$scpWrapper=if($SshpassPath){@('-e','scp')}else{@()}
+$sshOptions=@($sshWrapper)+@('-o',"BatchMode=$batchMode",'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-p',"$SshPort")
+$scpOptions=@($scpWrapper)+@('-o',"BatchMode=$batchMode",'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-P',"$SshPort")
 $target="${NasUser}@${NasHost}"
 if($DryRun){
     $remoteDryRun=@'
@@ -52,7 +60,7 @@ done
 if [ -d "$root/web/data" ]; then printf 'protected|web/data|present\n'; else printf 'protected|web/data|absent\n'; fi
 '@
     $remoteDryRun=$remoteDryRun.Replace("`r`n","`n")
-    $remoteDryRun | & ssh @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$($services -join ' ')'"
+    $remoteDryRun | & $sshCommand @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$($services -join ' ')'"
     if($LASTEXITCODE -ne 0){throw 'Read-only deployment preflight failed'}
     Write-Output "DRY RUN ONLY: no archive, release directory, upload, image build or container change"
     Write-Output "Destination ${target}:${RemoteRoot}; services $($services -join ',')"
@@ -65,14 +73,14 @@ New-Item -ItemType Directory -Path $ArtifactDirectory -Force | Out-Null
 $archive=Join-Path $ArtifactDirectory "$version.tar.gz"
 & tar -czf $archive -C $repoRoot @files
 if($LASTEXITCODE -ne 0){throw 'Source archive failed'}
-& ssh @sshOptions $target "set -eu; test -d '$RemoteRoot'; umask 077; mkdir -p '$release'; test `"`$(readlink -f '$RemoteRoot')`" = '$RemoteRoot'; test `"`$(readlink -f '$release')`" = '$release'; chmod 700 '$release'"
+& $sshCommand @sshOptions $target "set -eu; test -d '$RemoteRoot'; umask 077; mkdir -p '$release'; test `"`$(readlink -f '$RemoteRoot')`" = '$RemoteRoot'; test `"`$(readlink -f '$release')`" = '$release'; chmod 700 '$release'"
 if($LASTEXITCODE -ne 0){throw 'Remote staging failed'}
-& scp -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -P $SshPort $archive "${target}:$release/incoming.tar.gz"
+& $scpCommand @scpOptions $archive "${target}:$release/incoming.tar.gz"
 if($LASTEXITCODE -ne 0){throw 'Source upload failed'}
 $metadata=[ordered]@{version=$version;revision=$revision;sourceSha256=$fingerprint;services=$services;files=$files;host=$NasHost;root=$RemoteRoot;pythonPackageIndex=$PythonPackageIndex}
 $metadataPath=Join-Path $ArtifactDirectory "$version.json"
 $metadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $metadataPath -Encoding utf8
-& scp -o BatchMode=yes -o StrictHostKeyChecking=yes -P $SshPort $metadataPath "${target}:$release/source.json"
+& $scpCommand @scpOptions $metadataPath "${target}:$release/source.json"
 if($LASTEXITCODE -ne 0){throw 'Metadata upload failed'}
 $remoteScript=@'
 set -eu
@@ -173,6 +181,6 @@ printf 'DEPLOYED %s\nROLLBACK sh %s/rollback.sh\n' "$version" "$release"
 trap - EXIT
 '@
 $remoteScript=$remoteScript.Replace("`r`n","`n")
-$remoteScript | & ssh @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' '$($services -join ' ')' '$PythonPackageIndex'"
+$remoteScript | & $sshCommand @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' '$($services -join ' ')' '$PythonPackageIndex'"
 if($LASTEXITCODE -ne 0){throw "Deployment failed; inspect $release"}
 Write-Output "Release $version; metadata $metadataPath; rollback $release/rollback.sh"
