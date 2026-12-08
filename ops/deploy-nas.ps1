@@ -86,8 +86,8 @@ done
 if [ -d "$root/web/data" ]; then printf 'protected|web/data|present\n'; else printf 'protected|web/data|absent\n'; fi
 '@
     $remoteDryRun=$remoteDryRun.Replace("`r`n","`n")
-    $serviceArguments=($services | ForEach-Object { "'$_'" }) -join ' '
-    $remoteDryRun | & $sshCommand @sshOptions @stdinOption $target "tr -d '\r' | sh -s -- '$RemoteRoot' $serviceArguments"
+    $remoteCommand="tr -d '\r' | sh -s -- '$RemoteRoot' '$($services -join ' ')'"
+    $remoteDryRun | & $sshCommand @sshOptions @stdinOption $target $remoteCommand
     if($LASTEXITCODE -ne 0){throw 'Read-only deployment preflight failed'}
     Write-Output "DRY RUN ONLY: no archive, release directory, upload, image build or container change"
     Write-Output "Destination ${target}:${RemoteRoot}; services $($services -join ',')"
@@ -214,7 +214,7 @@ printf 'DEPLOYED %s\nROLLBACK sh %s/rollback.sh\n' "$version" "$release"
 trap - EXIT
 '@
 $remoteScript=$remoteScript.Replace("`r`n","`n")
-$serviceArguments=($services | ForEach-Object { "'$_'" }) -join ' '
-$remoteScript | & $sshCommand @sshOptions @stdinOption $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' $serviceArguments '$PythonPackageIndex'"
+$remoteCommand="tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' '$($services -join ' ')' '$PythonPackageIndex'"
+$remoteScript | & $sshCommand @sshOptions @stdinOption $target $remoteCommand
 if($LASTEXITCODE -ne 0){throw "Deployment failed; inspect $release"}
 Write-Output "Release $version; metadata $metadataPath; rollback $release/rollback.sh"
