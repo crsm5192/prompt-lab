@@ -80,7 +80,9 @@ Noob2 暂时沿用 Anima 的正向长度预算。生成与润色优先约 180–
 
 打开 `/?family=noob2` 或 `/?family=nibbles` 可直接进入这个模型族。生成页的「本地编排」按画面描述识别语言和媒介，保留输入正文。使用文本模型生成、润色或迭代时，可把画师、画幅等要求写入任务描述。图片反推沿用 VLM / WD14 配置。
 
-润色页的「转换标签」可在没有文本模型的情况下使用。原生模式移除数值权重和强调括号、保留画师与引用文字。两个模式都只保留正向组。「SD 权重兼容」按附件转换器的约定保留数值和括号层级，供支持 SD 加权语法的工作流使用。转换后的正向提示词可以送入「迭代」。
+Nibbles 原生权重写作 `[文本::数值]`，双冒号后可留空格。可以给画师加权，如 `a girl drawn by [@artist1::1.5] and [@artist2::0.8]`，也可以给句中的一段描述加权，如 `a [young girl:: 1.3] with blue dress`。
+
+润色页的「转换标签」无需调用文本模型。原生模式保留已有的方括号权重，把 NAI 的数值组（如 `1.3::blue_dress::`）转为 `[blue dress::1.3]`。「SD 权重兼容」按 SD 格式输出数值权重和括号层级。两个模式都过滤 NAI 的负权重组，转换结果可以送入「迭代」。
 
 本地接口为 `POST /api/nibbles/assemble`（至少提供 `brief`）和 `POST /api/nibbles/convert`（提供 `source`，可选 `profile=native|sd`）。生成与反推接口的 `family` 均接受 `nibbles` 和 `noob2`。NAS 上的规则单独挂载，发布新版 Web 后按 `ops/README.md` 的规则发布流程合并 `families.nibbles`。
 

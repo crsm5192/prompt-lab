@@ -687,7 +687,14 @@ export function buildSystem(family, mode, rules, extraNote) {
   if (f.kind !== 'Nibbles') lines.push('3. 绝对不要输出画师标签：不要写 artist:名字、@名字、@[a|b] 混合语法，也不要写任何画师名。'
     + '（本族规则原文若对某几个世界级厂牌/殿堂大师名另有白名单规定，以原文为准；白名单外的个人画师名一律不写。）')
   lines.push('4. 绝对不要使用 BREAK、BREAK 分段、// 注释等流水线语法；输出必须是纯提示词文本。')
-  lines.push('   若需要分段，只用逗号或自然换行，不要引入任何控制标记。')
+  if (f.kind === 'Nibbles') {
+    lines.push('   分段用逗号或自然换行。局部位置和权重可用 Nibbles 原生方括号格式。')
+    lines.push('【Nibbles 原生权重】用 [文本::数值] 给一段文字加权，双冒号后可留空格。'
+      + '例如 a girl drawn by [@artist1::1.5] and [@artist2::0.8]，或 a [young girl:: 1.3] with blue dress。'
+      + '仅在用户明确要求或原文已有权重时使用，保留未要求改动的加权片段和数值。')
+  } else {
+    lines.push('   若需要分段，只用逗号或自然换行，不要引入任何控制标记。')
+  }
   if (extraNote) lines.push(`另外务必遵守用户的额外要求：${extraNote}`)
   lines.push('')
   lines.push('【再次强调输出方式】只输出一个 JSON 对象，不要解释文字，不要 markdown 代码块，'

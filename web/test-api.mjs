@@ -288,10 +288,18 @@ test('Nibbles prompt workflows', async (t) => {
       for (const extra of ['低画質。', 'low quality.', '視覚的複雑度が低い。', '低视觉复杂度。']) {
         assert.equal((await api('assemble', { ...japanese, brief: japanese.brief + extra })).status, 400, extra)
       }
+      const weightedBrief = 'a [young girl:: 1.3] with blue dress and a sign "[KEEP_ME::2]"'
+      const weightedBox = '[bbox:0,0,500,1000] [blue dress, gold trim::0.8];'
+      const weighted = await api('assemble', { brief: weightedBrief, boxes: weightedBox, artists: '[@artist_one::1.5], [@artist2::0.8]' })
+      assert.equal(weighted.status, 200)
+      assert.equal(weighted.body.positive, ['An anime illustration by [@artist_one::1.5] and [@artist2::0.8].', weightedBrief, weightedBox].join('\n\n'))
       const source = '1.50::artist:yoneyama_mai::, {{from_side}}, -0.80::blurry::, 2::blue_hair,white_shirt::, sign "BLUE_SKY, ST_2"'
       const native = await api('convert', { source })
-      assert.equal(native.body.positive, 'anime illustration, @yoneyama mai, from side, blue hair, white shirt, sign "BLUE_SKY, ST_2"')
+      assert.equal(native.body.positive, 'anime illustration, [@yoneyama mai::1.5], from side, [blue hair, white shirt::2], sign "BLUE_SKY, ST_2"')
       assert.equal(native.body.negative, '')
+      const mixed = 'a girl drawn by [@artist_one::1.5] and [@artist2::0.8] holding a [sign, reading "KEEP_[A::2]":: 1.30]'
+      const pasted = await api('convert', { source: mixed + ', .80::window_light::' })
+      assert.equal(pasted.body.positive, 'anime illustration, ' + mixed + ', [window light::0.8]')
       const grouped = await api('convert', { source: '{artist:ao_ki, [blue_umbrella, rain]}, {-1::[fog, haze]::}, sign "KEEP_[A,B]"' })
       assert.equal(grouped.body.positive, 'anime illustration, @ao ki, blue umbrella, rain, sign "KEEP_[A,B]"')
       assert.equal(grouped.body.negative, '')
@@ -303,17 +311,22 @@ test('Nibbles prompt workflows', async (t) => {
       assert.equal((await api('convert', { source, profile: 'unknown' })).status, 400)
       assert.equal(f.state.chatCalls, before)
     })
-    await t.test('Noob2 alias and Nibbles keep author, quality, quoted text and multilingual paragraphs through compose and reverse', async () => {
-      const candidate = 'An anime illustration by @ao_ki in 2025, rated as best quality.\n\n窓辺に青い花瓶がある。「BLUE_SKY」\n\n[bbox:0,100,600,800] 桌上的蓝色花瓶;'
+    await t.test('Nibbles and Noob2 carry native weights through compose and reverse', async () => {
+      const candidate = 'An anime illustration by [@artist_one::1.5] and @ao_ki in 2025, rated as best quality.\n\n窓辺に[青い花瓶:: 1.3]がある。「BLUE_SKY」\n\n[bbox:0,100,600,800] 桌上的蓝色花瓶;'
       const response = { positive: candidate, negative: 'artist:other_name, (blur:1.2)', params: {} }
       for (const [route, data] of [
         ['compose', { family: 'Noob2', brief: '中日英混写', verifyAnchors: false }],
+        ['compose', { family: 'Nibbles', mode: 'refine', source: candidate, verifyAnchors: false }],
         ['compose', { family: 'nibbles', mode: 'iterate', positive: candidate, feedback: '保留花瓶', verifyAnchors: false }],
         ['reverse', { family: 'Nibbles', engine: 'vlm', imageB64: 'test' }],
       ]) {
+        const nextRequest = f.state.requests.length
         f.state.replies.push(response)
         const result = await f.api('/api/' + route, data)
         assert.equal(result.status, 200)
+        const system = f.state.requests[nextRequest].messages[0].content
+        assert.ok(system.includes('[@artist1::1.5] and [@artist2::0.8]'))
+        assert.ok(system.includes('[young girl:: 1.3]'))
         assert.equal(result.body.validation.valid, true)
         assert.equal(result.body.validation.retried, false)
         assert.equal(result.body.positive, candidate.replace('@ao_ki', '@ao ki'))

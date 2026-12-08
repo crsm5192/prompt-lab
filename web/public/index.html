@@ -481,6 +481,7 @@
         <h3>① 生成</h3>
         <label>需求描述</label>
         <textarea id="brief" placeholder="例：成年女性画家坐在画室，左手托调色板、右手握画笔，侧面窗光，水彩插画，偏置留白构图"></textarea>
+        <div id="nibblesWeightHint" class="hint hidden">可直接在描述里加权，例如 <code>[@artist1::1.5]</code> 或 <code>[young girl:: 1.3]</code>。</div>
         <label>基底词 / 触发词（可选）</label>
         <input id="base" placeholder="例：my_oc, blue dress">
         <div class="row">
@@ -523,7 +524,7 @@
         <textarea id="source" class="mono" placeholder="粘贴已有提示词"></textarea>
         <div id="naiControls" class="hidden">
           <label for="naiProfile">NAI 标签转换格式</label>
-          <select id="naiProfile"><option value="native">Nibbles 原生（8ep / 1124，去除权重）</option><option value="sd">SD 权重兼容（保留数值与括号层级）</option></select>
+          <select id="naiProfile"><option value="native">Nibbles 原生权重 [文本::数值]</option><option value="sd">SD 权重兼容（保留数值与括号层级）</option></select>
           <div class="row"><button class="btn" id="runNai">转换标签</button><span class="hint">无需调用文本模型</span></div>
         </div>
         <label>必须保留的基底词 / 触发词（可选）</label>
@@ -774,7 +775,7 @@ function legacyCopy(s) {
 function renderFams() {
   const box = $('fams');
   box.innerHTML = '';
-  for (const id of ['naiControls', 'runAssemble']) {
+  for (const id of ['naiControls', 'runAssemble', 'nibblesWeightHint']) {
     $(id)?.classList.toggle('hidden', state.family !== 'nibbles');
   }
   state.families.forEach((f) => {

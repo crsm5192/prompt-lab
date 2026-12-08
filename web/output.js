@@ -73,7 +73,7 @@ export function repairInstruction(family, issues) {
   return '【本次输出格式验收】' + (issues.length ? issues.join('；') + '。' : '')
     + (family.kind === 'tag+NL' ? 'positive 第一行必须是英文基础标签；然后真换行，写 2–3 句英文画面描述。' : '')
     + (family.kind === 'NL' ? 'positive 必须使用完整英文句子。' : '')
-    + (family.kind === 'Nibbles' ? '按要求使用中日英自然语言，保留指定画师、质量档和引用文字。每个 bbox 后紧跟局部描述及分号。' : '')
+    + (family.kind === 'Nibbles' ? '按要求使用中日英自然语言，保留指定画师、质量档、引用文字和 [文本::数值] 权重。每个 bbox 后紧跟局部描述及分号。' : '')
     + (family.kind === 'tag' ? 'positive 必须使用逗号分隔的英文短标签。' : '')
     + (family.kind === 'NL+layout' ? layoutInstruction() : '')
     + '正文直接描述可见画面，不用 caption of 等提示词介绍语；用户要求画出的引用文字和 Layout 的 caption 字段保留。'

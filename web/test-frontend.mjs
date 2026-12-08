@@ -26,6 +26,19 @@ test('rule-provided family labels are escaped in selectable buttons', () => {
   assert.match(document.getElementById('fams').textContent, /<img src=x>/)
 })
 
+test('native weight guidance is shown for Nibbles', () => {
+  const { document } = parseHTML(source)
+  const $ = (id) => document.getElementById(id)
+  const state = { family: 'anima', families: [{ id: 'anima', label: 'Anima' }, { id: 'nibbles', label: 'Nibbles / Noob2' }] }
+  vm.runInNewContext(helpers + segment('function renderFams(', 'function setTab(') + '\nrenderFams();', { document, $, state })
+  const hint = $('nibblesWeightHint')
+  assert.ok(hint.classList.contains('hidden'))
+  $('fams').lastElementChild.click()
+  assert.ok(!hint.classList.contains('hidden'))
+  assert.ok(hint.textContent.includes('[young girl:: 1.3]'))
+  assert.ok($('naiProfile').querySelector('option[value="native"]').textContent.includes('[文本::数值]'))
+})
+
 test('composition selection is submitted for generation and refinement', async () => {
   const { document } = parseHTML(source)
   document.querySelector('#composition option[value="scale_contrast"]').selected = true

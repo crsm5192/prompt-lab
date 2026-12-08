@@ -1,25 +1,38 @@
-// Quoted lettering belongs to the image, including underscores and punctuation.
-function withQuotedText(text, transform) {
-  const quotes = []
+const quotedText = /"(?:\\.|[^"\\])*"|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu
+const nativeWeights = /(?<!\\)\[[^\[\]\r\n]+?::[^\S\r\n]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[^\S\r\n]*\]/g
+const tagSeparator = /[,\n，]/
+
+// Protect literal text before normalizing tags or splitting on punctuation.
+function maskMatches(text, pattern) {
+  const matches = []
   let marker = '\u0000Q'
   while (text.includes(marker)) marker += 'Q'
-  const masked = text.replace(/"(?:\\.|[^"\\])*"|“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu, (value) => {
-    quotes.push(value)
-    return marker + (quotes.length - 1) + '\u0000'
+  const body = text.replace(pattern, (value) => {
+    matches.push(value)
+    return marker + (matches.length - 1) + '\u0000'
   })
-  const restore = (value) => value.replace(new RegExp(marker + '(\\d+)\\u0000', 'g'), (_, i) => quotes[i])
-  return transform(masked, restore)
+  const restore = (value) => value.replace(new RegExp(marker + '(\\d+)\\u0000', 'g'), (_, i) => matches[i])
+  return { body, restore }
+}
+
+function withQuotedText(text, transform) {
+  const { body, restore } = maskMatches(text, quotedText)
+  return transform(body, restore)
 }
 
 const quality = /^(?:best|good|low|worst) quality$/i
 const complexity = /^(?:high|low) visual complexity$/i
 
 export function cleanNibbles(text) {
-  return withQuotedText(text, (body, restore) => restore(body
-    .replace(/(^|[\s,，])artist\s*[:：]\s*/gi, '$1@')
-    .replace(/_/g, ' ')
-    .replace(/\(([^()\n]+?):\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\)/g, '$1')
-    .trim()))
+  return withQuotedText(text, (unquoted, restoreQuotes) => {
+    const { body, restore } = maskMatches(unquoted, nativeWeights)
+    const cleaned = body
+      .replace(/(^|[\s,，])artist\s*[:：]\s*/gi, '$1@')
+      .replace(/_/g, ' ')
+      .replace(/\(([^()\n]+?):\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\)/g, '$1')
+      .trim()
+    return restoreQuotes(restore(cleaned))
+  })
 }
 
 export function nibblesIssues(text) {
@@ -31,7 +44,7 @@ export function nibblesIssues(text) {
     ]) {
       if ((body.match(pattern) || []).length > 1) issues.push(message)
     }
-    const blocks = body.split(/\[\s*bbox\b/i).slice(1)
+    const blocks = body.replace(nativeWeights, '加权文本').split(/\[\s*bbox\b/i).slice(1)
     for (const block of blocks) {
       const box = block.match(/^:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]\s*([^;；]+?)[;；]/)
       if (!box || !box[5].trim()) {
@@ -71,7 +84,12 @@ export function assembleNibbles(options) {
   const ja = language === '日本語' || (!language && /[\u3040-\u30ff]/.test(brief))
   const zh = language === '中文' || (!language && !ja && /\p{Script=Han}/u.test(brief))
   const photo = medium === 'photo' || (!medium && /照片|摄影|写真|photograph(?:y)?\b|\bphoto\b/i.test(brief))
-  const names = artists.split(/[,，、\n]/).map((s) => s.trim().replace(/^@+/, '').replace(/_/g, ' ')).filter(Boolean).map((s) => '@' + s)
+  const { body: artistList, restore: restoreArtist } = maskMatches(artists, nativeWeights)
+  const names = artistList.split(/[,，、\n]/).map((entry) => {
+    const name = entry.trim().replace(/^@+/, '').replace(/_/g, ' ').trim()
+    const original = restoreArtist(name)
+    return original === name && name ? '@' + name : original
+  }).filter(Boolean)
   const descriptors = [options.quality, options.complexity].filter(Boolean)
   const zhWords = { 'best quality': '最佳画质', 'good quality': '良好画质', 'low quality': '较低画质', 'worst quality': '最低画质', 'high visual complexity': '高视觉复杂度', 'low visual complexity': '低视觉复杂度' }
   const jaWords = { 'best quality': '最高画質', 'good quality': '良好な画質', 'low quality': '低画質', 'worst quality': '最低画質', 'high visual complexity': '視覚的複雑度が高い', 'low visual complexity': '視覚的複雑度が低い' }
@@ -115,32 +133,45 @@ function stripNaiEmphasis(text) {
   return chars.join('')
 }
 
-// Both profiles discard excluded groups. SD mode preserves the weights,
-// brace depth and escaped literal parentheses of the included tags.
+// Keep explicit weights on the same span in both output formats.
 export function convertNai(source, profile = 'native') {
-  return withQuotedText(source, (body, restore) => {
-    if (profile === 'native') body = stripNaiEmphasis(body)
+  return withQuotedText(source, (body, restoreQuotes) => {
+    let restoreWeights = (value) => value
+    if (profile === 'native') {
+      const weights = maskMatches(body, nativeWeights)
+      body = stripNaiEmphasis(weights.body)
+      restoreWeights = weights.restore
+    }
     const positive = []
     const metadata = new Map()
-    function append(raw, weight = '') {
-      let tag = raw.trim()
-      if (!tag || (weight.startsWith('-') && /[1-9]/.test(weight))) return
-      const braces = profile === 'sd' && tag.match(/^(\{+)([^{}]+)(\}+)$/)
-      const depth = braces && braces[1].length === braces[3].length ? braces[1].length : 0
-      if (depth) tag = braces[2].trim()
-      tag = tag.replace(/^artist\s*[:：]\s*(.+)$|^artist_(.+)$/i, (_, colonName, underscoreName) => {
+    const normalizeTag = (raw) => raw.trim()
+      .replace(/^artist\s*[:：]\s*(.+)$|^artist_(.+)$/i, (_, colonName, underscoreName) => {
         const name = colonName || underscoreName
         return name.startsWith('@') || (profile === 'sd' && /[()]/.test(name)) ? name : '@' + name
       }).replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+
+    function append(raw, weight = '') {
+      let tag = raw.trim()
+      if (!tag || (weight.startsWith('-') && /[1-9]/.test(weight))) return
+      let magnitude = ''
+      if (weight) {
+        const [integer, decimal = ''] = weight.replace(/^[+-]/, '').split('.')
+        const fraction = decimal.replace(/0+$/, '')
+        magnitude = (integer.replace(/^0+/, '') || '0') + (fraction ? '.' + fraction : '')
+      }
+      if (profile === 'native' && magnitude) {
+        const tags = tag.split(tagSeparator).map(normalizeTag).filter(Boolean)
+        if (tags.length) positive.push('[' + tags.join(', ') + '::' + magnitude + ']')
+        return
+      }
+      const braces = profile === 'sd' && tag.match(/^(\{+)([^{}]+)(\}+)$/)
+      const depth = braces && braces[1].length === braces[3].length ? braces[1].length : 0
+      if (depth) tag = braces[2].trim()
+      tag = normalizeTag(tag)
       if (profile === 'sd') {
         tag = tag.replace(/(\\*)([()])/g, (_, slashes, paren) => slashes + (slashes.length % 2 ? '' : '\\') + paren)
         tag = '('.repeat(depth) + tag + ')'.repeat(depth)
-        if (weight) {
-          const [integer, decimal = ''] = weight.replace(/^[+-]/, '').split('.')
-          const fraction = decimal.replace(/0+$/, '')
-          const magnitude = (integer.replace(/^0+/, '') || '0') + (fraction ? '.' + fraction : '')
-          if (magnitude !== '1') tag = '(' + tag + ':' + magnitude + ')'
-        }
+        if (magnitude && magnitude !== '1') tag = '(' + tag + ':' + magnitude + ')'
       }
       if (profile === 'sd' && !weight && /^(?:anime illustration|best quality)$/i.test(tag)) return
       if (profile === 'native' && tag.toLowerCase() === 'anime illustration') return
@@ -152,19 +183,18 @@ export function convertNai(source, profile = 'native') {
         metadata.set(dimension, tag.toLowerCase())
         return
       }
-      positive.push(restore(tag))
+      positive.push(tag)
     }
-    const appendPlain = (plain) => plain.split(/[,\n，]/).forEach((tag) => append(tag))
+    const appendPlain = (plain) => plain.split(tagSeparator).forEach((tag) => append(tag))
     let cursor = 0
     for (const match of body.matchAll(/(?<![\w.])([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*::(.*?)::/gs)) {
       appendPlain(body.slice(cursor, match.index))
-      if (profile === 'native') match[2].split(/[,\n，]/).forEach((tag) => append(tag, match[1]))
-      else append(match[2], match[1])
+      append(match[2], match[1])
       cursor = match.index + match[0].length
     }
     appendPlain(body.slice(cursor))
     const prefix = profile === 'sd' ? ['anime illustration', 'best quality']
       : ['anime illustration', metadata.get('quality'), metadata.get('complexity')].filter(Boolean)
-    return { positive: [...prefix, ...positive].join(', '), negative: '' }
+    return { positive: restoreQuotes(restoreWeights([...prefix, ...positive].join(', '))), negative: '' }
   })
 }
