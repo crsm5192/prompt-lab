@@ -41,7 +41,7 @@ $fingerprintText=($files | ForEach-Object {$_+' '+(Get-FileHash -LiteralPath (Jo
 $fingerprint=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($fingerprintText))).ToLowerInvariant()
 $version='r-'+[DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyyMMddHHmmss')+'-'+$fingerprint.Substring(0,10)
 $revision=(& git -C $repoRoot rev-parse HEAD).Trim()
-if((& git -C $repoRoot status --porcelain)){ $revision+='-dirty' }
+if((& git -C $repoRoot status --porcelain -- web wd14 ops)){ $revision+='-dirty' }
 $release="$RemoteRoot/.releases/$version"
 $batchMode=if($SshpassPath -or $ParamikoPythonPath){'no'}else{'yes'}
 if($ParamikoPythonPath){
