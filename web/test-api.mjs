@@ -281,6 +281,7 @@ test('covering instructions reach format and length repairs while preserving the
       const user = request.messages[1].content
       assert.match(user, /【覆盖、透光与可见形态】/)
       assert.match(user, /精简时保留覆盖范围、内外层次与可见程度/)
+      assert.match(user, /交叉核对标签和正文的覆盖范围、露出区域与透光描述一致/)
       assert.ok(user.includes(compact))
       assert.ok(user.includes(feedback))
     }
@@ -559,6 +560,7 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
             assert.equal(f.state.chatCalls - before, 1, family + ' ' + mode)
             assert.doesNotMatch(JSON.stringify(f.state.requests.at(-1).messages), /negative-only-marker/)
             assert.match(f.state.requests.at(-1).messages[1].content, /【覆盖、透光与可见形态】/)
+            assert.match(f.state.requests.at(-1).messages[1].content, /透过布料可见的皮肤或轮廓仍属于被包覆区域/)
           }
           f.state.replies.push({ positive, negative: marker })
           const result = await f.api('/api/reverse', { family, engine: 'vlm', imageB64: 'test' })

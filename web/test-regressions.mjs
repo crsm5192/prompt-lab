@@ -157,6 +157,8 @@ test('covering guidance is conditional, preserves material choices and respects 
       assert.match(request, /不透明覆盖区域按可见的外层形状/)
       assert.match(request, /保留指定颜色、材质、印花、网孔、破损、开口、透明效果和非现实设定/)
       assert.match(request, /精简时保留覆盖范围、内外层次与可见程度/)
+      assert.match(request, /透过布料可见的皮肤或轮廓仍属于被包覆区域/)
+      assert.match(request, /交叉核对标签和正文的覆盖范围、露出区域与透光描述一致/)
       assert.doesNotMatch(request, /丝袜|脚趾|stockings|toes/i)
       if (family.kind === 'tag') assert.match(request, /相邻短标签表达/)
       else assert.match(request, /完整短句绑定到对应主体/)
