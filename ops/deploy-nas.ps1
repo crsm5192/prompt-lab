@@ -7,12 +7,21 @@ param(
     [string]$PythonPackageIndex='https://mirrors.aliyun.com/pypi/simple',
     [string]$ArtifactDirectory=(Join-Path $env:TEMP 'prompt-lab-deploy'),
     [string]$SshpassPath,
+    [string]$SshpassFile,
+    [string]$ParamikoPythonPath,
+    [string]$CredentialFile,
     [switch]$DryRun
 )
 $ErrorActionPreference='Stop'
 if($NasHost -notmatch '^[a-zA-Z0-9.-]+$' -or $NasUser -notmatch '^[a-zA-Z0-9_-]+$' -or $RemoteRoot -notmatch '^/vol[0-9]+/[a-zA-Z0-9_./-]+$' -or ($RemoteRoot -split '/') -contains '..') { throw 'Invalid deployment destination' }
 if($PythonPackageIndex -notmatch '^https://[a-zA-Z0-9.-]+/[a-zA-Z0-9_./-]*$'){throw 'Invalid Python package index'}
 if($SshpassPath -and -not (Test-Path -LiteralPath $SshpassPath -PathType Leaf)){throw 'SshpassPath does not exist'}
+if($SshpassFile -and -not (Test-Path -LiteralPath $SshpassFile -PathType Leaf)){throw 'SshpassFile does not exist'}
+if($SshpassFile -and -not $SshpassPath){throw 'SshpassFile requires SshpassPath'}
+if($ParamikoPythonPath -and -not (Test-Path -LiteralPath $ParamikoPythonPath -PathType Leaf)){throw 'ParamikoPythonPath does not exist'}
+if($CredentialFile -and -not (Test-Path -LiteralPath $CredentialFile -PathType Leaf)){throw 'CredentialFile does not exist'}
+if($ParamikoPythonPath -and -not $CredentialFile){throw 'ParamikoPythonPath requires CredentialFile'}
+if($ParamikoPythonPath -and ($SshpassPath -or $SshpassFile)){throw 'Choose either Paramiko or sshpass transport'}
 $repoRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $services=if($Service -eq 'all'){@('wd14','web')}else{@($Service)}
 $files=[Collections.Generic.List[string]]::new()
@@ -34,11 +43,28 @@ $version='r-'+[DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToStri
 $revision=(& git -C $repoRoot rev-parse HEAD).Trim()
 if((& git -C $repoRoot status --porcelain)){ $revision+='-dirty' }
 $release="$RemoteRoot/.releases/$version"
-$batchMode=if($SshpassPath){'no'}else{'yes'}
-$sshCommand=if($SshpassPath){$SshpassPath}else{'ssh'}
-$scpCommand=if($SshpassPath){$SshpassPath}else{'scp'}
-$sshWrapper=if($SshpassPath){@('-e','ssh')}else{@()}
-$scpWrapper=if($SshpassPath){@('-e','scp')}else{@()}
+$batchMode=if($SshpassPath -or $ParamikoPythonPath){'no'}else{'yes'}
+if($ParamikoPythonPath){
+    $transportScript=Join-Path $PSScriptRoot 'nas-transport.py'
+    $sshCommand=$ParamikoPythonPath
+    $scpCommand=$ParamikoPythonPath
+    $sshWrapper=@($transportScript,'ssh','--credential-file',$CredentialFile)
+    $scpWrapper=@($transportScript,'scp','--credential-file',$CredentialFile)
+    $stdinOption=@('--stdin')
+}elseif($SshpassPath){
+    $passwordOption=if($SshpassFile){@("-f=$SshpassFile")}else{@('-e')}
+    $sshCommand=$SshpassPath
+    $scpCommand=$SshpassPath
+    $sshWrapper=@($passwordOption)+@('ssh')
+    $scpWrapper=@($passwordOption)+@('scp')
+    $stdinOption=@()
+}else{
+    $sshCommand='ssh'
+    $scpCommand='scp'
+    $sshWrapper=@()
+    $scpWrapper=@()
+    $stdinOption=@()
+}
 $sshOptions=@($sshWrapper)+@('-o',"BatchMode=$batchMode",'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-p',"$SshPort")
 $scpOptions=@($scpWrapper)+@('-o',"BatchMode=$batchMode",'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-P',"$SshPort")
 $target="${NasUser}@${NasHost}"
@@ -60,7 +86,8 @@ done
 if [ -d "$root/web/data" ]; then printf 'protected|web/data|present\n'; else printf 'protected|web/data|absent\n'; fi
 '@
     $remoteDryRun=$remoteDryRun.Replace("`r`n","`n")
-    $remoteDryRun | & $sshCommand @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$($services -join ' ')'"
+    $serviceArguments=($services | ForEach-Object { "'$_'" }) -join ' '
+    $remoteDryRun | & $sshCommand @sshOptions @stdinOption $target "tr -d '\r' | sh -s -- '$RemoteRoot' $serviceArguments"
     if($LASTEXITCODE -ne 0){throw 'Read-only deployment preflight failed'}
     Write-Output "DRY RUN ONLY: no archive, release directory, upload, image build or container change"
     Write-Output "Destination ${target}:${RemoteRoot}; services $($services -join ',')"
@@ -110,6 +137,12 @@ for service in $services; do
 done
 # Protected configuration stays on the NAS; source updates never replace it.
 tar -czf "$release/protected-config.tar.gz" -C "$root" web/config.json web/rules.json web/.env web/data
+tar -tzf "$release/before-source.tar.gz" >/dev/null
+tar -tzf "$release/protected-config.tar.gz" >/dev/null
+while IFS= read -r service; do
+  test -s "$release/before-$service-image.txt"
+  docker image inspect "$(cat "$release/before-$service-image.txt")" --format '{{.Id}}' >/dev/null
+done < "$release/services.txt"
 cat > "$release/restore-source.sh" <<'RESTORE'
 #!/bin/sh
 set -eu
@@ -181,6 +214,7 @@ printf 'DEPLOYED %s\nROLLBACK sh %s/rollback.sh\n' "$version" "$release"
 trap - EXIT
 '@
 $remoteScript=$remoteScript.Replace("`r`n","`n")
-$remoteScript | & $sshCommand @sshOptions $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' '$($services -join ' ')' '$PythonPackageIndex'"
+$serviceArguments=($services | ForEach-Object { "'$_'" }) -join ' '
+$remoteScript | & $sshCommand @sshOptions @stdinOption $target "tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' $serviceArguments '$PythonPackageIndex'"
 if($LASTEXITCODE -ne 0){throw "Deployment failed; inspect $release"}
 Write-Output "Release $version; metadata $metadataPath; rollback $release/rollback.sh"

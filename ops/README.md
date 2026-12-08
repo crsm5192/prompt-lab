@@ -9,6 +9,24 @@
 
 默认目标为 `root@10.147.18.102:3322`，项目目录 `/vol1/1000/apps/prompt-lab`；可通过参数覆盖。要求本机已有 SSH 凭据、已确认的主机密钥，以及 tar、git、ssh、scp。脚本不会新增登录鉴权。
 
+使用受保护密码文件时，传入本机 `sshpass` 路径和凭据文件路径。密码只由 `sshpass -f` 在运行时读取，不进入命令参数或输出：
+
+```powershell
+& .\ops\deploy-nas.ps1 -Service all -NasUser dorop `
+  -SshpassPath 'C:\path\to\sshpass.exe' `
+  -SshpassFile 'C:\path\to\protected\password.txt'
+```
+
+先加 `-DryRun` 做只读预检。正式部署会先在 NAS 的独立发布目录保存旧源码、旧镜像和受保护配置快照，再构建、切换和检查健康状态。
+
+若本机 OpenSSH 与 `sshpass` 的密码提示不兼容，可使用已安装 `paramiko` 的 Python 作为传输通道。Python 在运行时读取凭据文件，并严格校验 `known_hosts`：
+
+```powershell
+& .\ops\deploy-nas.ps1 -Service all -NasUser dorop `
+  -ParamikoPythonPath 'C:\path\to\python.exe' `
+  -CredentialFile 'C:\path\to\protected\password.txt'
+```
+
 每次发布使用时间和源码指纹生成独立版本，记录 revision（未提交时带 dirty）、文件列表和镜像标签。NAS `.releases/<版本>/` 保存旧源码、旧镜像 ID、受保护配置快照和 `rollback.sh`。目录仅 root 可读；配置快照保留在 NAS，不下载密钥。
 
 先构建所有受影响镜像，构建成功才切换容器。健康检查失败会恢复旧源码和镜像。可手工恢复指定版本：
