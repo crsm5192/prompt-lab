@@ -260,6 +260,68 @@ test('art direction follows the selected mode across the default families', () =
   }
 })
 
+test('covering instructions reach format and length repairs while preserving the supplied scene', async () => {
+  const f = await fixture()
+  try {
+    const tags = 'adult woman, solo, white stockings, watercolor'
+    const relation = 'Thin translucent white stockings fully cover her toes, their softened contours visible through the continuous fabric.'
+    const compact = tags + '\n' + relation + ' She sits beside a sign reading "TOES_ON_FABRIC" in soft window light.'
+    const expanded = tags + '\n' + relation + ' She sits beside a sign reading "TOES_ON_FABRIC" in ' + 'soft '.repeat(250) + 'window light.'
+    const feedback = 'Clarify the fabric covering her toes. Keep the color, pose, medium and sign text.'
+    f.state.replies.push({ positive: tags }, { positive: expanded }, { positive: compact })
+    const result = await f.api('/api/compose', { family: 'anima', mode: 'iterate', positive: compact, feedback, verifyAnchors: false })
+    assert.equal(result.status, 200)
+    assert.equal(result.body.positive, compact)
+    assert.equal(result.body.negative, '')
+    assert.equal(result.body.validation.valid, true)
+    assert.equal(result.body.quality.valid, true)
+    assert.equal(result.body.quality.repairAttempts, 2)
+    assert.equal(f.state.requests.length, 3)
+    for (const request of f.state.requests) {
+      const user = request.messages[1].content
+      assert.match(user, /【覆盖、透光与可见形态】/)
+      assert.match(user, /精简时保留覆盖范围、内外层次与可见程度/)
+      assert.ok(user.includes(compact))
+      assert.ok(user.includes(feedback))
+    }
+    assert.match(f.state.requests[1].messages[1].content, /待修正候选/)
+    assert.match(f.state.requests[2].messages[1].content, /完整重组验收/)
+  } finally { await f.close() }
+})
+
+test('material descriptions, native weights and image text survive API output normalization', async () => {
+  const f = await fixture()
+  try {
+    const cases = [
+      ['noobai', 'adult woman, solo, stockings'],
+      ['generic', 'adult woman, solo, red stockings, fishnet stockings, toes'],
+      ['anima', 'adult woman, solo, white stockings\nOpaque white stockings cover her feet and carry a printed toe motif on the fabric. She sits beside a sign reading "KEEP_TOES".'],
+      ['nibbles', 'An illustration by [@artist1::1.5]. [Sheer blue stockings cover her toes::1.3], their contours visible through the fabric beside a sign reading "TOES_ON_FABRIC".'],
+      ['krea2', 'A red flower is visible through a clear glass vase on a wooden table. Soft light reflects from the curved glass surface.'],
+      ['moss', 'An opaque stone wall intentionally reveals a luminous hand inside it in a surreal painting. A red curtain hangs beside the wall.'],
+      ['krea2', 'A ceramic cup rests on a wooden table in soft window light.'],
+    ]
+    for (const [family, positive] of cases) {
+      const before = f.state.requests.length
+      f.state.replies.push({ positive })
+      const result = await f.api('/api/compose', { family, mode: 'refine', source: positive, verifyAnchors: false })
+      assert.equal(result.status, 200, family)
+      assert.equal(result.body.validation.valid, true, family)
+      assert.equal(result.body.positive, positive, family)
+      assert.equal(f.state.requests.length - before, 1, family)
+      const user = f.state.requests.at(-1).messages[1].content
+      assert.ok(user.includes(positive), family)
+      assert.match(user, /【覆盖、透光与可见形态】/)
+    }
+    const result = await f.api('/api/reverse', { family: 'anima', engine: 'wd14', organize: true, imageB64: 'test' })
+    assert.equal(result.status, 200)
+    assert.equal(result.body.llmUsed, true)
+    const user = f.state.requests.at(-1).messages[1].content
+    assert.match(user, /【覆盖、透光与可见形态】/)
+    assert.match(user, /反推的覆盖关系仅依据图像中可辨认的信息或已有反推结果/)
+  } finally { await f.close() }
+})
+
 test('Nibbles prompt workflows', async (t) => {
   const f = await fixture()
   try {
@@ -465,7 +527,7 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
       assert.equal(r.status, 502)
       assert.match(r.body.error, /模型返回空内容/)
     })
-    await t.test('all model families ignore old negative input, rules and upstream output', async () => {
+    await t.test('all model families apply covering guidance with legacy rules and positive-only output', async () => {
       const legacy = structuredClone(rules)
       const marker = 'negative-only-marker'
       const examples = {
@@ -496,12 +558,16 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
             assert.doesNotMatch(JSON.stringify(result.body), /negative-only-marker/)
             assert.equal(f.state.chatCalls - before, 1, family + ' ' + mode)
             assert.doesNotMatch(JSON.stringify(f.state.requests.at(-1).messages), /negative-only-marker/)
+            assert.match(f.state.requests.at(-1).messages[1].content, /【覆盖、透光与可见形态】/)
           }
           f.state.replies.push({ positive, negative: marker })
           const result = await f.api('/api/reverse', { family, engine: 'vlm', imageB64: 'test' })
           assert.equal(result.status, 200, family + ' ' + (result.body.error || ''))
           assert.equal(result.body.negative, '')
           assert.doesNotMatch(JSON.stringify(result.body), /negative-only-marker/)
+          const user = f.state.requests.at(-1).messages[1].content.find(part => part.type === 'text').text
+          assert.match(user, /【覆盖、透光与可见形态】/)
+          assert.match(user, /反推的覆盖关系仅依据图像中可辨认的信息或已有反推结果/)
         }
         const wd14 = await f.api('/api/reverse', { family: 'noobai', engine: 'wd14', organize: false, imageB64: 'test' })
         assert.equal(wd14.status, 200)

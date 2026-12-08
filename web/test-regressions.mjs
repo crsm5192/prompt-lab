@@ -147,6 +147,25 @@ test('all families receive spatial and art rules while keeping their output lang
   assert.match(preserve, /保留用户明确要求的非现实结构/)
 })
 
+test('covering guidance is conditional, preserves material choices and respects mode and family', () => {
+  for (const family of Object.values(rules.families)) {
+    for (const mode of ['gen', 'refine', 'iterate', 'reverse']) {
+      const request = buildUser({ familyKind: family.kind }, mode)
+      assert.match(request, /覆盖物、被覆盖部位或物体、覆盖范围、已知透光程度和最终可见形态/)
+      assert.match(request, /仅对本次场景中有依据且影响画面的关系应用/)
+      assert.match(request, /未明确的属性保留未指定状态/)
+      assert.match(request, /不透明覆盖区域按可见的外层形状/)
+      assert.match(request, /保留指定颜色、材质、印花、网孔、破损、开口、透明效果和非现实设定/)
+      assert.match(request, /精简时保留覆盖范围、内外层次与可见程度/)
+      assert.doesNotMatch(request, /丝袜|脚趾|stockings|toes/i)
+      if (family.kind === 'tag') assert.match(request, /相邻短标签表达/)
+      else assert.match(request, /完整短句绑定到对应主体/)
+      if (mode === 'reverse') assert.match(request, /反推的覆盖关系仅依据图像中可辨认的信息或已有反推结果/)
+      if (mode === 'iterate') assert.match(request, /覆盖关系的实质调整以本轮反馈为范围/)
+    }
+  }
+})
+
 test('composition library stays aligned with runtime modes and audited positive-only samples', () => {
   const expectedCounts = {
     centered_symmetry: 27,
