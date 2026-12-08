@@ -67,6 +67,16 @@ const ruleStore = createRuleStore({ readPath: rulesPath, writePath: RULES_WRITE_
 let rules = ruleStore.refresh()
 const settings = createSettings({ dir: settingsDir, defaults: config.llm })
 const llm = createLLM(() => settings.resolve())
+const vlmSettings = createSettings({ dir: settingsDir, profile: 'vlm',
+  defaults: { ...config.vlm, defaultModel: config.vlm?.defaultModel || config.vlm?.model } })
+function resolveVlmSettings() {
+  const own = vlmSettings.resolve()
+  const text = settings.resolve()
+  if (!own.useTextService) return { ...own, userAgentMode: text.userAgentMode }
+  return { ...text, useTextService: true, defaultModel: own.defaultModel || text.defaultModel,
+    reasoningEffort: own.reasoningEffort, timeoutSeconds: own.timeoutSeconds }
+}
+const vlm = createLLM(resolveVlmSettings)
 
 const viking = createViking(config.viking)
 const booru = createBooru(config.booru)
@@ -355,9 +365,9 @@ function guessMediaTypeByExt(p) {
 async function reverseByVlm(payload, f) {
   const img = await loadImageForVlm(payload)
   const vcfg = (config.vlm) || {}
-  // 模型解析顺序：请求指定 > vlm.model > 运行时默认模型
-  const model = asString(payload.vlmModel) || asString(vcfg.model)
-    || settings.resolve().defaultModel || payload.model
+  const active = resolveVlmSettings()
+  const model = asString(payload.vlmModel) || active.defaultModel || (active.useTextService ? payload.model : '')
+  const reasoningEffort = payload.vlmReasoningEffort ?? active.reasoningEffort ?? 'auto'
 
   // 提示词：要求它「只输出提示词」，不要解释；并明确这是本地出图用的技术输入
   const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim())
@@ -374,12 +384,12 @@ async function reverseByVlm(payload, f) {
   ].join('\n')
 
   const t0 = Date.now()
-  const r = await llm.chat({
+  const r = await vlm.chat({
     system: sys,
     user: ask,
     image: img,
     model,
-    reasoningEffort: payload.reasoningEffort,
+    reasoningEffort,
     temperature: Number(vcfg.temperature ?? 0.3),
     timeoutMs: Number(vcfg.timeoutSeconds) * 1000 || undefined,
   })
@@ -729,6 +739,29 @@ app.post('/api/models', wrap(async (req, res) => {
   res.json({ ok: r.ok, base: r.base, models: r.models || [], count: (r.models || []).length, error: r.error })
 }))
 
+app.get('/api/vlm/settings', wrap(async (_req, res) => {
+  res.json({ ok: true, ...vlmSettings.publicView() })
+}))
+
+app.post('/api/vlm/settings', wrap(async (req, res) => {
+  vlmSettings.save(req.body || {})
+  const probe = await vlm.probe()
+  res.json({ ok: true, saved: true, settings: vlmSettings.publicView(), probe })
+}))
+
+app.post('/api/vlm/models', wrap(async (req, res) => {
+  const body = req.body || {}
+  const useTextService = body.useTextService ?? vlmSettings.resolve().useTextService
+  if (typeof useTextService !== 'boolean') throw inputError('请选择 VLM 服务连接方式')
+  const independentVlm = createLLM({ ...vlmSettings.resolve(), userAgentMode: settings.resolve().userAgentMode,
+    ...(body.apiKey === '' ? { apiKey: '' } : {}) })
+  const r = useTextService ? await llm.listModels() : await independentVlm.listModels({
+    baseURL: asString(body.baseURL).trim() || undefined,
+    apiKey: body.apiKey === undefined ? undefined : String(body.apiKey),
+  })
+  res.json({ ok: r.ok, base: r.base, models: r.models || [], count: (r.models || []).length, error: r.error })
+}))
+
 app.get('/api/config', wrap(async (_req, res) => {
   const s = settings.resolve()
   res.json({
@@ -920,8 +953,10 @@ app.post('/api/viking', wrap(async (req, res) => {
 // ── 探测：LLM / WD14 / Viking / Danbooru ───────────────────────────────────
 
 app.post('/api/probe', wrap(async (_req, res) => {
-  const [l, w, v, b] = await Promise.all([llm.probe(), probeWd14(), viking.probe(), booru.probe()])
-  res.json({ ok: l.ok && w.ok && b.ok && v.every((item) => item.ok), llm: l, wd14: w, viking: v, booru: b })
+  const [l, vision, w, v, b] = await Promise.all([llm.probe(),
+    config.vlm?.enabled === false ? { ok: true, disabled: true } : vlm.probe(),
+    probeWd14(), viking.probe(), booru.probe()])
+  res.json({ ok: l.ok && vision.ok && w.ok && b.ok && v.every((item) => item.ok), llm: l, vlm: vision, wd14: w, viking: v, booru: b })
 }))
 
 // 静态界面

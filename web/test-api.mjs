@@ -55,7 +55,7 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
       highReasoningMaxTokens: { 'test-model': 5000 } },
     wd14: { host: `http://127.0.0.1:${stubPort}`, timeoutSeconds: 5 }, vlm: { enabled: true, fallbackToWd14, timeoutSeconds: 5 }, booru: { enabled: false }, viking: { enabled: false, instances: [] } }))
   const child = spawn(process.execPath, [new URL('./server.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG_PATH: configPath, RULES_READ_PATH: rulesPath, RULES_WRITE_PATH: rulesPath, SETTINGS_DIR: join(dir, 'settings'), API_TEST_KEY: 'FAKE_TEST_KEY', LLM_BASE_URL: '', WORKBUDDY_API_KEY: '', OPENVIKING_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CONFIG_PATH: configPath, RULES_READ_PATH: rulesPath, RULES_WRITE_PATH: rulesPath, SETTINGS_DIR: join(dir, 'settings'), API_TEST_KEY: 'FAKE_TEST_KEY', LLM_BASE_URL: '', WORKBUDDY_API_KEY: '', VLM_BASE_URL: '', VLM_API_KEY: '', OPENVIKING_API_KEY: '' }, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout.on('data', (c) => { output += c }); child.stderr.on('data', (c) => { output += c })
   const base = `http://127.0.0.1:${port}`
@@ -114,6 +114,111 @@ test('settings choose the workbench UA for previews, probing and subsequent mode
     assert.equal(f.state.modelTraffic.at(-1).path, '/v1/models')
     assert.notEqual(f.state.modelTraffic.at(-1).ua, expected)
   } finally { await f.close() }
+})
+
+test('VLM settings route image requests independently and keep text fallback on the text service', async () => {
+  const f = await fixture()
+  const seen = []
+  let unavailable = false
+  const vision = createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}
+    seen.push({ path: req.url, body, authenticated: req.headers.authorization === 'Bearer FAKE_VLM_KEY',
+      textKey: req.headers.authorization === 'Bearer FAKE_TEST_KEY' })
+    res.setHeader('Content-Type', 'application/json')
+    if (unavailable) { res.writeHead(503); return res.end('{"error":"unavailable"}') }
+    if (req.url.endsWith('/models')) return res.end('{"data":[{"id":"vision-model"}]}')
+    res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: JSON.stringify({ positive: good }) } }] }))
+  })
+  try {
+    const port = await listen(vision)
+    const baseURL = `http://127.0.0.1:${port}/v1`
+    const initial = await f.api('/api/vlm/settings')
+    assert.equal(initial.body.useTextService, true)
+    assert.equal(initial.body.hasApiKey, false)
+    await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', reasoningEffort: 'high' })
+    assert.equal(Object.hasOwn(f.state.requests.at(-1), 'reasoning_effort'), false)
+    const preview = await f.api('/api/vlm/models', { useTextService: false, baseURL })
+    assert.equal(preview.body.models[0].id, 'vision-model')
+    assert.equal(seen.at(-1).authenticated, false)
+    assert.equal(seen.at(-1).textKey, false)
+    assert.equal((await f.api('/api/vlm/settings')).body.useTextService, true)
+
+    const saved = await f.api('/api/vlm/settings', { useTextService: false, baseURL, apiKey: 'FAKE_VLM_KEY',
+      defaultModel: 'vision-model', models: ['vision-model'], reasoningEffort: 'high' })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.probe.ok, true)
+    assert.equal(saved.body.settings.reasoningEffort, 'high')
+    assert.equal(saved.body.settings.hasApiKey, true)
+    assert.equal(seen.at(-1).authenticated, true)
+    assert.doesNotMatch(JSON.stringify(saved.body), /FAKE_VLM_KEY|FAKE_TEST_KEY/)
+    const persisted = readFileSync(join(f.logDir, '..', 'vlm-settings.json'), 'utf8')
+    assert.doesNotMatch(persisted, /FAKE_VLM_KEY/)
+    assert.equal((await f.api('/api/settings')).body.defaultModel, 'test-model')
+    assert.equal((await f.api('/api/settings')).body.hasApiKey, true)
+    await f.api('/api/vlm/models', { useTextService: false, baseURL: baseURL + '/other' })
+    assert.equal(seen.at(-1).authenticated, false)
+    await f.api('/api/vlm/models', { useTextService: false, baseURL })
+    assert.equal(seen.at(-1).authenticated, true)
+    await f.api('/api/vlm/models', { useTextService: false, baseURL, apiKey: '' })
+    assert.equal(seen.at(-1).authenticated, false)
+
+    const reverse = { family: 'anima', engine: 'vlm', imageB64: 'test', model: 'text-override', reasoningEffort: 'low' }
+    const before = f.state.chatCalls
+    const result = await f.api('/api/reverse', reverse)
+    assert.equal(result.status, 200)
+    assert.equal(result.body.vlmModel, 'vision-model')
+    assert.equal(f.state.chatCalls, before)
+    assert.equal(seen.at(-1).body.reasoning_effort, 'high')
+    assert.equal(seen.at(-1).authenticated, true)
+    assert.ok(seen.at(-1).body.messages[1].content.some(part => part.type === 'image_url'))
+    assert.equal(Object.hasOwn(seen.at(-1).body, 'max_tokens'), false)
+    await f.api('/api/compose', { family: 'anima', brief: 'A reader.', reasoningEffort: 'low', verifyAnchors: false })
+    assert.equal(f.state.requests.at(-1).model, 'test-model')
+    assert.equal(f.state.requests.at(-1).reasoning_effort, 'low')
+
+    await f.api('/api/vlm/settings', { reasoningEffort: 'auto' })
+    await f.api('/api/reverse', reverse)
+    assert.equal(Object.hasOwn(seen.at(-1).body, 'reasoning_effort'), false)
+    await f.api('/api/reverse', { ...reverse, vlmModel: 'vision-override', vlmReasoningEffort: 'medium' })
+    assert.equal(seen.at(-1).body.model, 'vision-override')
+    assert.equal(seen.at(-1).body.reasoning_effort, 'medium')
+    const calls = seen.length
+    assert.equal((await f.api('/api/reverse', { ...reverse, vlmReasoningEffort: 'invalid' })).status, 400)
+    assert.equal((await f.api('/api/vlm/settings', { reasoningEffort: 'invalid', apiKey: '' })).status, 400)
+    assert.equal((await f.api('/api/vlm/settings', { useTextService: 'false' })).status, 400)
+    assert.equal(seen.length, calls)
+    assert.equal((await f.api('/api/vlm/settings')).body.hasApiKey, true)
+
+    unavailable = true
+    const probe = await f.api('/api/probe', {})
+    assert.equal(probe.body.llm.ok, true)
+    assert.equal(probe.body.vlm.ok, false)
+    assert.equal(probe.body.ok, false)
+    const textCalls = f.state.chatCalls
+    assert.equal((await f.api('/api/reverse', reverse)).status, 502)
+    assert.equal(f.state.chatCalls, textCalls)
+    const fallback = await f.api('/api/reverse', { ...reverse, engine: 'auto' })
+    assert.equal(fallback.body.engine, 'wd14')
+    assert.equal(fallback.body.llmUsed, true)
+    assert.equal(f.state.requests.at(-1).model, 'text-override')
+    assert.equal(f.state.requests.at(-1).reasoning_effort, 'low')
+    unavailable = false
+    await f.api('/api/vlm/settings', { apiKey: '' })
+    assert.equal(seen.at(-1).authenticated, false)
+    assert.equal((await f.api('/api/vlm/settings')).body.hasApiKey, false)
+    assert.equal((await f.api('/api/settings')).body.hasApiKey, true)
+    await f.api('/api/vlm/settings', { useTextService: true, defaultModel: '', reasoningEffort: 'medium' })
+    await f.api('/api/reverse', reverse)
+    assert.equal(f.state.requests.at(-1).model, 'test-model')
+    assert.equal(f.state.requests.at(-1).reasoning_effort, 'medium')
+    assert.ok(seen.every(request => !request.textKey))
+  } finally {
+    vision.closeAllConnections()
+    await new Promise(resolve => vision.close(resolve))
+    await f.close()
+  }
 })
 
 test('a task crossing Shanghai midnight writes each event to its own day', () => {
@@ -176,7 +281,7 @@ test('thinking effort reaches all model calls without attaching an output limit'
     assert.doesNotMatch(logs + JSON.stringify(exhausted.body), /private-reasoning-marker/)
     await f.api('/api/compose', { ...compose, model: 'another-model', reasoningEffort: 'high' })
     assert.equal(Object.hasOwn(f.state.requests.at(-1), 'max_tokens'), false)
-    assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', reasoningEffort: 'low' })).status, 200)
+    assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', vlmReasoningEffort: 'low' })).status, 200)
     assert.equal(f.state.requests.at(-1).reasoning_effort, 'low')
     assert.equal(Object.hasOwn(f.state.requests.at(-1), 'max_tokens'), false)
     const calls = f.state.chatCalls
@@ -187,7 +292,7 @@ test('thinking effort reaches all model calls without attaching an output limit'
     assert.equal(unsupported.status, 400)
     assert.match(unsupported.body.error, /模型默认/)
     f.state.replies.push({ httpStatus: 422, error: 'invalid reasoning_effort' })
-    const reverse = await f.api('/api/reverse', { family: 'anima', imageB64: 'test', reasoningEffort: 'medium' })
+    const reverse = await f.api('/api/reverse', { family: 'anima', imageB64: 'test', vlmReasoningEffort: 'medium' })
     assert.equal(reverse.status, 400)
     assert.equal(reverse.body.code, 'UNSUPPORTED_REASONING_EFFORT')
     assert.equal(f.state.wdCalls, 0)

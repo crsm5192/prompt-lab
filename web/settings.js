@@ -13,16 +13,17 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { normalizeBaseURL, validateUserAgentMode } from './llm.js'
+import { normalizeBaseURL, validateUserAgentMode, validateReasoningEffort } from './llm.js'
 
 const MASK = '••••••••'
 
 /**
- * @param {object} opts { dir, defaults }  defaults = config.json 的 llm 段
+ * @param {object} opts { dir, defaults, profile }  profile 可选 llm 或 vlm
  */
-export function createSettings({ dir, defaults }) {
-  const settingsPath = join(dir, 'settings.json')
-  const secretPath = join(dir, 'llm-key.txt')   // 单独存密钥，权限 600
+export function createSettings({ dir, defaults, profile = 'llm' }) {
+  if (!['llm', 'vlm'].includes(profile)) throw new Error('未知模型服务配置')
+  const settingsPath = join(dir, profile === 'vlm' ? 'vlm-settings.json' : 'settings.json')
+  const secretPath = join(dir, profile === 'vlm' ? 'vlm-key.json' : 'llm-key.txt')   // 单独存密钥，权限 600
 
   const ensureDir = () => {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
@@ -47,10 +48,13 @@ export function createSettings({ dir, defaults }) {
     renameSync(tmp, path)
   }
 
-  function readSecret() {
+  function readSecret(baseURL) {
     if (!existsSync(secretPath)) return ''
     try {
-      return readFileSync(secretPath, 'utf8').trim()
+      const text = readFileSync(secretPath, 'utf8').trim()
+      if (profile === 'llm') return text
+      const secret = JSON.parse(text)
+      return secret.baseURL === normalizeBaseURL(baseURL) ? String(secret.apiKey || '') : ''
     } catch {
       return ''
     }
@@ -63,31 +67,38 @@ export function createSettings({ dir, defaults }) {
   function resolve() {
     const s = readSettings()
     const d = defaults || {}
-    const envBase = process.env[d.baseURLEnv || 'LLM_BASE_URL'] || ''
-    const envKey = process.env[d.apiKeyEnv || 'WORKBUDDY_API_KEY'] || ''
+    const baseURLEnv = d.baseURLEnv || (profile === 'vlm' ? 'VLM_BASE_URL' : 'LLM_BASE_URL')
+    const apiKeyEnv = d.apiKeyEnv || (profile === 'vlm' ? 'VLM_API_KEY' : 'WORKBUDDY_API_KEY')
+    const envBase = process.env[baseURLEnv] || ''
+    const envKey = process.env[apiKeyEnv] || ''
 
     const baseURL = String(envBase || s.baseURL || d.baseURL || '').replace(/\/+$/, '')
-    const apiKey = envKey || readSecret()
-    const defaultModel = String(s.defaultModel || d.defaultModel || '')
+    const storedKey = readSecret(baseURL)
+    const apiKey = envKey || storedKey
+    const defaultModel = String(profile === 'vlm' ? (s.defaultModel ?? d.defaultModel ?? '') : (s.defaultModel || d.defaultModel || ''))
     // 模型清单：界面里存过就用存的，否则用 config.json 的
-    const models = Array.isArray(s.models) && s.models.length
+    const models = Array.isArray(s.models) && (profile === 'vlm' || s.models.length)
       ? s.models
       : (Array.isArray(d.models) ? d.models : [])
 
     return {
       baseURL,
       apiKey,
-      apiKeyEnv: d.apiKeyEnv || 'WORKBUDDY_API_KEY',
+      apiKeyEnv,
       defaultModel,
       userAgentMode: s.userAgentMode === 'prompt-lab' ? 'prompt-lab' : 'runtime',
       models,
       timeoutSeconds: Number(d.timeoutSeconds) || 180,
       temperature: d.temperature || {},
+      ...(profile === 'vlm' ? {
+        useTextService: s.useTextService ?? d.useTextService ?? !baseURL,
+        reasoningEffort: s.reasoningEffort ?? d.reasoningEffort,
+      } : {}),
       // 来源标记，便于界面提示「当前生效的是哪一层」
       source: {
         baseURL: envBase ? 'env' : (s.baseURL ? 'settings' : 'config'),
-        apiKey: envKey ? 'env' : (readSecret() ? 'settings' : 'none'),
-        models: (Array.isArray(s.models) && s.models.length) ? 'settings' : 'config',
+        apiKey: envKey ? 'env' : (storedKey ? 'settings' : 'none'),
+        models: (Array.isArray(s.models) && (profile === 'vlm' || s.models.length)) ? 'settings' : 'config',
       },
     }
   }
@@ -101,6 +112,13 @@ export function createSettings({ dir, defaults }) {
     const cur = readSettings()
     const next = { ...cur }
 
+    if (profile === 'vlm') {
+      if (patch.useTextService !== undefined) {
+        if (typeof patch.useTextService !== 'boolean') throw Object.assign(new Error('请选择 VLM 服务连接方式'), { status: 400 })
+        next.useTextService = patch.useTextService
+      }
+      if (patch.reasoningEffort !== undefined) next.reasoningEffort = validateReasoningEffort(patch.reasoningEffort)
+    }
     if (patch.userAgentMode !== undefined) next.userAgentMode = validateUserAgentMode(patch.userAgentMode)
     if (patch.baseURL !== undefined) {
       const v = normalizeBaseURL(patch.baseURL)
@@ -109,7 +127,7 @@ export function createSettings({ dir, defaults }) {
     }
     if (patch.defaultModel !== undefined) {
       const v = String(patch.defaultModel || '').trim()
-      if (v) next.defaultModel = v
+      if (v || profile === 'vlm') next.defaultModel = v
       else delete next.defaultModel
     }
     if (patch.models !== undefined) {
@@ -127,7 +145,7 @@ export function createSettings({ dir, defaults }) {
           return null
         })
         .filter((m) => m && m.id)
-      if (clean.length) next.models = clean
+      if (clean.length || profile === 'vlm') next.models = clean
       else delete next.models
     }
 
@@ -135,7 +153,11 @@ export function createSettings({ dir, defaults }) {
     if (patch.apiKey !== undefined) {
       const k = String(patch.apiKey || '').trim()
       if (k && k !== MASK) {
-        writeAtomic(secretPath, k, 0o600)
+        // VLM 密钥与地址一起原子保存，配置写入失败时也不会把新密钥发给旧服务。
+        const baseURL = profile === 'vlm'
+          ? normalizeBaseURL(process.env[defaults?.baseURLEnv || 'VLM_BASE_URL'] || next.baseURL || defaults?.baseURL) : ''
+        const secret = profile === 'vlm' ? JSON.stringify({ baseURL, apiKey: k }) : k
+        writeAtomic(secretPath, secret, 0o600)
       } else if (k === '') {
         // 显式传空字符串 = 清除
         if (existsSync(secretPath)) writeAtomic(secretPath, '', 0o600)
@@ -155,6 +177,7 @@ export function createSettings({ dir, defaults }) {
       defaultModel: r.defaultModel,
       userAgentMode: r.userAgentMode,
       models: r.models,
+      ...(profile === 'vlm' ? { useTextService: r.useTextService, reasoningEffort: r.reasoningEffort || 'auto' } : {}),
       hasApiKey: !!r.apiKey,
       apiKeyMask: r.apiKey ? MASK : '',
       source: r.source,

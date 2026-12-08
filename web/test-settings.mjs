@@ -142,6 +142,68 @@ console.log('\n[4] 健壮性')
   rmSync(dir, { recursive: true, force: true })
 }
 
+console.log('\n[5] VLM 独立配置')
+{
+  const { dir, s } = mk()
+  const vlmDefaults = { apiKeyEnv: 'TEST_VLM_KEY', baseURLEnv: 'TEST_VLM_BASE' }
+  const vision = createSettings({ dir, defaults: vlmDefaults, profile: 'vlm' })
+  t('旧安装沿用文本连接，VLM 配置独立持久化', () => {
+    eq(vision.publicView().useTextService, true)
+    eq(vision.publicView().reasoningEffort, 'auto')
+    s.save({ apiKey: 'FAKE_TEXT_KEY', defaultModel: 'text-model' })
+    vision.save({ useTextService: false, baseURL: 'https://vision.example/v1', apiKey: 'FAKE_VISION_KEY',
+      defaultModel: 'vision-model', reasoningEffort: 'high', models: ['vision-model'] })
+    const reloaded = createSettings({ dir, defaults: vlmDefaults, profile: 'vlm' })
+    eq(reloaded.resolve().apiKey, 'FAKE_VISION_KEY')
+    eq(reloaded.publicView().useTextService, false)
+    eq(reloaded.publicView().reasoningEffort, 'high')
+    eq(reloaded.resolve().defaultModel, 'vision-model')
+    eq(s.resolve().apiKey, 'FAKE_TEXT_KEY')
+    eq(s.resolve().defaultModel, 'text-model')
+    assert(!JSON.stringify(reloaded.publicView()).includes('FAKE_VISION_KEY'))
+    assert(!readFileSync(reloaded.paths.settingsPath, 'utf8').includes('FAKE_VISION_KEY'))
+  })
+  t('无效 VLM 强度在写入设置或密钥前拒绝', () => {
+    const before = readFileSync(vision.paths.settingsPath, 'utf8')
+    assert.throws(() => vision.save({ reasoningEffort: 'invalid', apiKey: '' }))
+    eq(readFileSync(vision.paths.settingsPath, 'utf8'), before)
+    eq(vision.resolve().apiKey, 'FAKE_VISION_KEY')
+  })
+  t('VLM 密钥绑定服务地址，文本服务密钥独立保存', () => {
+    vision.save({ baseURL: 'https://other.example/v1' })
+    eq(vision.resolve().apiKey, '')
+    eq(s.resolve().apiKey, 'FAKE_TEXT_KEY')
+    vision.save({ baseURL: 'https://next.example/v1', apiKey: 'FAKE_NEW_VISION_KEY' })
+    eq(vision.resolve().apiKey, 'FAKE_NEW_VISION_KEY')
+    const interrupted = JSON.parse(readFileSync(vision.paths.settingsPath, 'utf8'))
+    interrupted.baseURL = 'https://previous.example/v1'
+    writeFileSync(vision.paths.settingsPath, JSON.stringify(interrupted))
+    eq(vision.resolve().apiKey, '')
+  })
+  t('VLM 环境变量使用独立命名', () => {
+    process.env.TEST_VLM_KEY = 'FAKE_ENV_VISION_KEY'
+    process.env.TEST_VLM_BASE = 'https://env-vision.example/v1'
+    try {
+      eq(vision.resolve().baseURL, 'https://env-vision.example/v1')
+      eq(vision.resolve().apiKey, 'FAKE_ENV_VISION_KEY')
+      eq(vision.publicView().source.apiKey, 'env')
+      eq(s.resolve().apiKey, 'FAKE_TEXT_KEY')
+    } finally {
+      delete process.env.TEST_VLM_KEY
+      delete process.env.TEST_VLM_BASE
+    }
+  })
+  t('清空 VLM 模型和清单可以覆盖原有默认值', () => {
+    const withDefaults = createSettings({ dir, profile: 'vlm', defaults: {
+      ...vlmDefaults, defaultModel: 'legacy-vision', models: ['legacy-vision'],
+    } })
+    withDefaults.save({ defaultModel: '', models: [] })
+    eq(withDefaults.resolve().defaultModel, '')
+    eq(withDefaults.resolve().models.length, 0)
+  })
+  rmSync(dir, { recursive: true, force: true })
+}
+
 console.log('\n======================================================================')
 console.log(` 结果: ${pass} 通过 / ${fail} 失败`)
 console.log('======================================================================')

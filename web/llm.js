@@ -15,6 +15,13 @@ const DEFAULT_TIMEOUT = 180000
 const { version } = createRequire(import.meta.url)('./package.json')
 const APP_USER_AGENT = 'PromptLab/' + version
 
+export function validateReasoningEffort(value) {
+  if (!['auto', 'low', 'medium', 'high'].includes(value)) {
+    throw Object.assign(new Error('未知思考强度'), { status: 400 })
+  }
+  return value
+}
+
 export function validateUserAgentMode(mode) {
   if (mode !== 'runtime' && mode !== 'prompt-lab') {
     throw Object.assign(new Error('User-Agent 请选择运行时默认或 Prompt Lab。'), { status: 400 })

@@ -64,6 +64,103 @@ test('composition selection is submitted for generation and refinement', async (
   assert.equal(requests.every(r => r.path === '/compose'), true)
 })
 
+test('VLM form saves and reloads its own connection, model, effort and key state', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  // linkedom has a read-only select value. Supply the browser setter for this form test.
+  for (const select of document.querySelectorAll('select')) {
+    Object.defineProperty(select, 'value', {
+      get() { return this.querySelector('option[selected]')?.value ?? this.querySelector('option')?.value ?? '' },
+      set(value) {
+        for (const option of this.querySelectorAll('option')) {
+          if (option.value === value) option.setAttribute('selected', '')
+          else option.removeAttribute('selected')
+        }
+      },
+    })
+  }
+  const requests = []
+  let saved = { useTextService: true, baseURL: '', defaultModel: '', reasoningEffort: 'auto', hasApiKey: false, models: [] }
+  let delayModels = false, replyModels
+  const context = vm.createContext({ document, $, setTab() {}, api: async () => saved,
+    post: async (path, body) => {
+      requests.push({ path, body: structuredClone(body) })
+      if (path === '/vlm/models' && delayModels) return new Promise(resolve => { replyModels = resolve })
+      if (path === '/vlm/models') return { ok: true, models: [{ id: 'vision-a' }, { id: '<img src=x>' }] }
+      saved = { ...saved, ...body, hasApiKey: body.apiKey === '' ? false : Boolean(body.apiKey || saved.hasApiKey) }
+      delete saved.apiKey
+      return { ok: true, settings: saved, probe: { ok: true } }
+    } })
+  vm.runInContext(segment('// ── VLM 独立配置', '// ── 启动'), context)
+  await vm.runInContext('loadVlmSettings()', context)
+  assert.equal($('vlmConnectionFields').hidden, true)
+  $('setVlmConnection').value = 'independent'
+  $('setVlmConnection').onchange()
+  assert.equal($('vlmConnectionFields').hidden, false)
+  $('setVlmBase').value = 'https://vision.example/v1'
+  $('setVlmKey').value = 'FAKE_VLM_FORM_KEY'
+  await $('fetchVlmModels').onclick()
+  assert.equal(requests.at(-1).path, '/vlm/models')
+  assert.equal(requests.at(-1).body.apiKey, 'FAKE_VLM_FORM_KEY')
+  assert.equal($('setVlmModelSel').querySelectorAll('img').length, 0)
+  $('setVlmModelSel').value = 'vision-a'
+  $('setVlmModelSel').onchange()
+  $('setVlmEffort').value = 'high'
+  await $('saveVlmSettings').onclick()
+  assert.equal(requests.at(-1).path, '/vlm/settings', $('vlmSettingsOut').textContent)
+  assert.equal(requests.at(-1).body.defaultModel, 'vision-a')
+  assert.equal(requests.at(-1).body.reasoningEffort, 'high')
+  assert.equal(requests.at(-1).body.useTextService, false)
+  assert.equal($('setVlmKey').value, '')
+  assert.equal($('saveVlmSettings').disabled, false)
+  assert.equal($('setVlmModelManual').value, 'vision-a')
+  assert.equal($('setVlmEffort').value, 'high')
+  assert.ok(!$('vlmSettingsOut').textContent.includes('FAKE_VLM_FORM_KEY'))
+  await $('saveVlmSettings').onclick()
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'apiKey'), false)
+  $('setVlmKeyClear').onclick()
+  await $('fetchVlmModels').onclick()
+  assert.equal(requests.at(-1).body.apiKey, '')
+  await $('saveVlmSettings').onclick()
+  assert.equal(requests.at(-1).body.apiKey, '')
+  assert.equal($('setVlmKey').dataset.clear, undefined)
+  $('setVlmKeyClear').onclick()
+  await vm.runInContext('loadVlmSettings()', context)
+  assert.equal($('setVlmKey').dataset.clear, undefined)
+  delayModels = true
+  const pending = $('fetchVlmModels').onclick()
+  assert.equal($('saveVlmSettings').disabled, true)
+  $('setVlmBase').value = 'https://changed.example/v1'
+  $('setVlmBase').oninput()
+  replyModels({ ok: true, models: [{ id: 'outdated-model' }] })
+  await pending
+  assert.doesNotMatch($('setVlmModelSel').textContent, /outdated-model/)
+  assert.match($('vlmSettingsOut').textContent, /连接配置已改变/)
+  assert.equal($('saveVlmSettings').disabled, false)
+  $('setVlmConnection').value = 'shared'
+  $('setVlmConnection').onchange()
+  $('setVlmModelManual').value = ''
+  await $('saveVlmSettings').onclick()
+  assert.equal(requests.at(-1).body.useTextService, true)
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'baseURL'), false)
+  assert.equal(Object.hasOwn(requests.at(-1).body, 'apiKey'), false)
+})
+
+test('image reverse uses saved VLM configuration while text options remain available for WD14 organization', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  $('reasoningEffort').querySelector('option[value="high"]').selected = true
+  const requests = []
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'test' },
+    busy() {}, renderResult() {}, renderEngineInfo() {}, setStatus() {},
+    post: async (path, body) => { requests.push({ path, body }); return { ok: true } } })
+  await vm.runInContext(segment('async function run(', "$('runGen').onclick") + '\nrun("reverse")', context)
+  assert.equal(requests[0].path, '/reverse')
+  assert.equal(requests[0].body.reasoningEffort, 'high')
+  assert.equal(Object.hasOwn(requests[0].body, 'vlmModel'), false)
+  assert.equal(Object.hasOwn(requests[0].body, 'vlmReasoningEffort'), false)
+})
+
 test('generation displays a pending indicator and restores the button on success and failure', async () => {
   const { document } = parseHTML(source)
   const $ = id => document.getElementById(id)

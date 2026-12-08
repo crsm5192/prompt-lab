@@ -2,6 +2,7 @@ import { fieldText, layoutInstruction } from './engine.js'
 import { normalizeLayoutOutput } from './moss-layout.js'
 import { isCompositionMode } from './art-direction.js'
 import { nibblesIssues } from './nibbles.js'
+import { validateReasoningEffort } from './llm.js'
 
 export function inputError(message) {
   return Object.assign(new Error(message), { status: 400 })
@@ -9,9 +10,8 @@ export function inputError(message) {
 
 export function validateTask(payload, reverse = false) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw inputError('请求必须是对象')
-  if (payload.reasoningEffort !== undefined && !['auto', 'low', 'medium', 'high'].includes(payload.reasoningEffort)) {
-    throw inputError('未知思考强度')
-  }
+  if (payload.reasoningEffort !== undefined) validateReasoningEffort(payload.reasoningEffort)
+  if (payload.vlmReasoningEffort !== undefined) validateReasoningEffort(payload.vlmReasoningEffort)
   const mode = reverse ? 'reverse' : (payload.mode || 'gen')
   if (!['gen', 'refine', 'iterate', 'reverse'].includes(mode)) throw inputError('未知任务模式')
   if (payload.composition !== undefined && !isCompositionMode(payload.composition)) throw inputError('未知构图偏好')
