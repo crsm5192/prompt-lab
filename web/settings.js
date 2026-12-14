@@ -13,7 +13,8 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { normalizeBaseURL, validateUserAgentMode, validateReasoningEffort } from './llm.js'
+import { normalizeBaseURL, resolveUserAgentMode, validateUserAgentMode, validateReasoningEffort,
+  resolveTlsMode, validateTlsMode } from './llm.js'
 
 const MASK = '••••••••'
 
@@ -86,10 +87,12 @@ export function createSettings({ dir, defaults, profile = 'llm' }) {
       apiKey,
       apiKeyEnv,
       defaultModel,
-      userAgentMode: s.userAgentMode === 'prompt-lab' ? 'prompt-lab' : 'runtime',
+      userAgentMode: resolveUserAgentMode(s.userAgentMode),
       models,
       timeoutSeconds: Number(d.timeoutSeconds) || 180,
       temperature: d.temperature || {},
+      // 内网网关常用自签证书；文本与图像两条链路各自持有该策略，默认都是严格校验。
+      tlsMode: resolveTlsMode(s.tlsMode ?? d.tlsMode),
       ...(profile === 'vlm' ? {
         useTextService: s.useTextService ?? d.useTextService ?? !baseURL,
         reasoningEffort: s.reasoningEffort ?? d.reasoningEffort,
@@ -119,6 +122,7 @@ export function createSettings({ dir, defaults, profile = 'llm' }) {
       }
       if (patch.reasoningEffort !== undefined) next.reasoningEffort = validateReasoningEffort(patch.reasoningEffort)
     }
+    if (patch.tlsMode !== undefined) next.tlsMode = validateTlsMode(patch.tlsMode)
     if (patch.userAgentMode !== undefined) next.userAgentMode = validateUserAgentMode(patch.userAgentMode)
     if (patch.baseURL !== undefined) {
       const v = normalizeBaseURL(patch.baseURL)
@@ -177,6 +181,7 @@ export function createSettings({ dir, defaults, profile = 'llm' }) {
       defaultModel: r.defaultModel,
       userAgentMode: r.userAgentMode,
       models: r.models,
+      tlsMode: r.tlsMode,
       ...(profile === 'vlm' ? { useTextService: r.useTextService, reasoningEffort: r.reasoningEffort || 'auto' } : {}),
       hasApiKey: !!r.apiKey,
       apiKeyMask: r.apiKey ? MASK : '',

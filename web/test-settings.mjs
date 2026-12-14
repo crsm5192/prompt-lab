@@ -139,6 +139,14 @@ console.log('\n[4] 健壮性')
     const junk = readdirSync(dir).filter((f) => f.includes('.tmp'))
     eq(junk.length, 0)
   })
+  t('本机 Codex UA 预设可保存并解析', () => {
+    for (const mode of ['codex-desktop', 'codex-cli', 'prompt-lab', 'runtime']) {
+      s.save({ userAgentMode: mode })
+      eq(s.resolve().userAgentMode, mode)
+      eq(s.publicView().userAgentMode, mode)
+    }
+    assert.throws(() => s.save({ userAgentMode: 'toString' }))
+  })
   rmSync(dir, { recursive: true, force: true })
 }
 
@@ -200,6 +208,34 @@ console.log('\n[5] VLM 独立配置')
     withDefaults.save({ defaultModel: '', models: [] })
     eq(withDefaults.resolve().defaultModel, '')
     eq(withDefaults.resolve().models.length, 0)
+  })
+  t('TLS 校验默认严格，只有显式保存才放宽', () => {
+    const fresh = createSettings({ dir, profile: 'vlm', defaults: { ...vlmDefaults } })
+    eq(fresh.resolve().tlsMode, 'verify')
+    eq(fresh.publicView().tlsMode, 'verify')
+    fresh.save({ tlsMode: 'allowSelfSigned' })
+    eq(fresh.resolve().tlsMode, 'allowSelfSigned')
+    eq(fresh.publicView().tlsMode, 'allowSelfSigned')
+    // 非法值必须拒绝，且不能把已有设置写坏
+    assert.throws(() => fresh.save({ tlsMode: 'off' }))
+    eq(fresh.resolve().tlsMode, 'allowSelfSigned')
+  })
+  t('文本服务也有独立的 TLS 策略，两条链路互不影响', () => {
+    const textDir = mkdtempSync(join(tmpdir(), 'pl-settings-tls-'))
+    try {
+      const text = createSettings({ dir: textDir, defaults })
+      eq(text.resolve().tlsMode, 'verify')
+      eq(text.publicView().tlsMode, 'verify')
+      text.save({ tlsMode: 'allowSelfSigned' })
+      eq(text.resolve().tlsMode, 'allowSelfSigned')
+      assert.throws(() => text.save({ tlsMode: 'nonsense' }))
+      eq(text.resolve().tlsMode, 'allowSelfSigned')
+      // 同一个目录下的 VLM 配置不受文本侧影响
+      const vision = createSettings({ dir: textDir, profile: 'vlm', defaults: { ...vlmDefaults } })
+      eq(vision.resolve().tlsMode, 'verify')
+    } finally {
+      rmSync(textDir, { recursive: true, force: true })
+    }
   })
   rmSync(dir, { recursive: true, force: true })
 }

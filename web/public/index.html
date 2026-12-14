@@ -603,7 +603,16 @@
         <select id="setUserAgentMode">
           <option value="runtime">运行时默认</option>
           <option value="prompt-lab">Prompt Lab（带版本号）</option>
+          <option value="codex-desktop">本机 Codex Desktop（0.174.0-alpha.17）</option>
+          <option value="codex-cli">本机 Codex CLI（codex_cli_rs/0.174.0-alpha.17）</option>
         </select>
+
+        <label for="setTls">证书校验</label>
+        <select id="setTls">
+          <option value="verify">严格校验（推荐）</option>
+          <option value="allowSelfSigned">允许自签证书</option>
+        </select>
+        <div class="hint">公网服务保持严格校验；只有对端是已确认可信的内网自签网关时才放宽。</div>
 
         <label>API Key <span id="setKeyState" class="hint"></span></label>
         <div style="display:flex;gap:6px">
@@ -666,6 +675,12 @@
           <option value="medium">中</option>
           <option value="high">高</option>
         </select>
+        <label for="setVlmTls">证书校验</label>
+        <select id="setVlmTls">
+          <option value="verify">严格校验（推荐）</option>
+          <option value="allowSelfSigned">允许自签证书</option>
+        </select>
+        <div class="hint">内网网关常是自签证书，且证书里的地址与访问地址不一致，此时严格校验会报 <code>fetch failed</code>。仅在确认对端可信时改为「允许自签证书」。</div>
         <div class="row">
           <button class="btn" id="fetchVlmModels">获取 VLM 模型列表</button>
           <button class="btn primary" id="saveVlmSettings">保存 VLM 设置</button>
@@ -1624,6 +1639,7 @@ function setOut(html, kind) {
 function renderSettingsForm(s) {
   $('setBase').value = s.baseURL || '';
   $('setUserAgentMode').value = s.userAgentMode || 'runtime';
+  $('setTls').value = s.tlsMode || 'verify';
   $('setKey').value = '';
   $('setKey').placeholder = s.hasApiKey ? '已保存（留空则不修改）' : '未设置';
   $('setKeyState').textContent = s.hasApiKey
@@ -1686,7 +1702,8 @@ $('fetchModels').onclick = async () => {
   if (!base) { setOut('先填 API 地址。', 'warn'); return; }
   setOut('<span class="spin"></span> 正在请求 /models …');
   try {
-    const r = await post('/models', { baseURL: base, apiKey: key, userAgentMode: $('setUserAgentMode').value });
+    const r = await post('/models', { baseURL: base, apiKey: key, userAgentMode: $('setUserAgentMode').value,
+      tlsMode: $('setTls').value });
     if (!r.ok) {
       setOut('获取失败：' + escapeHtml(r.error || '未知错误')
         + '<br>服务若不支持 /models，可直接手填模型名。', 'err');
@@ -1734,6 +1751,7 @@ $('saveSettings').onclick = async () => {
   const body = {
     baseURL: base,
     userAgentMode: $('setUserAgentMode').value,
+    tlsMode: $('setTls').value,
     defaultModel: ($('setModelManual').value.trim() || $('setModelSel').value || '').trim(),
   };
 
@@ -1840,6 +1858,7 @@ function renderVlmSettings(s) {
     ? (s.source?.apiKey === 'env' ? '（环境变量）' : '（已保存）') : '（未配置）';
   $('setVlmModelManual').value = s.defaultModel || '';
   $('setVlmEffort').value = s.reasoningEffort || 'auto';
+  $('setVlmTls').value = s.tlsMode || 'verify';
   vlmModels = s.models || [];
   vlmModelsLoaded = true;
   renderVlmModels(s.defaultModel);
@@ -1883,6 +1902,7 @@ function vlmSettingsInput() {
     if (key) body.apiKey = key;
     else if ($('setVlmKey').dataset.clear === '1') body.apiKey = '';
   }
+  body.tlsMode = $('setVlmTls').value;
   return body;
 }
 
@@ -1910,7 +1930,7 @@ $('fetchVlmModels').onclick = async () => {
 
 $('saveVlmSettings').onclick = async () => {
   const controls = ['saveVlmSettings', 'fetchVlmModels', 'setVlmConnection', 'setVlmBase', 'setVlmKey',
-    'setVlmKeyClear', 'setVlmModelSel', 'setVlmModelManual', 'setVlmEffort'].map($);
+    'setVlmKeyClear', 'setVlmModelSel', 'setVlmModelManual', 'setVlmEffort', 'setVlmTls'].map($);
   controls.forEach(control => { control.disabled = true; });
   try {
     const body = { ...vlmSettingsInput(), defaultModel: $('setVlmModelManual').value.trim(),

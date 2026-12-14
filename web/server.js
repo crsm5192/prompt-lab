@@ -21,7 +21,7 @@ import { readFileSync, realpathSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createLLM } from './llm.js'
+import { createLLM, validateTlsMode } from './llm.js'
 import { createViking, createBooru } from './services.js'
 import { createSettings } from './settings.js'
 import { createCabinet, prependEntries } from './cabinet.js'
@@ -72,9 +72,11 @@ const vlmSettings = createSettings({ dir: settingsDir, profile: 'vlm',
 function resolveVlmSettings() {
   const own = vlmSettings.resolve()
   const text = settings.resolve()
+  // tlsMode 两种连接方式都跟着 VLM 自己的设置走：即使沿用文本服务的地址，
+  // 证书策略也是这条图像链路自己的事。
   if (!own.useTextService) return { ...own, userAgentMode: text.userAgentMode }
   return { ...text, useTextService: true, defaultModel: own.defaultModel || text.defaultModel,
-    reasoningEffort: own.reasoningEffort, timeoutSeconds: own.timeoutSeconds }
+    reasoningEffort: own.reasoningEffort, timeoutSeconds: own.timeoutSeconds, tlsMode: own.tlsMode }
 }
 const vlm = createLLM(resolveVlmSettings)
 
@@ -720,6 +722,7 @@ app.post('/api/settings', wrap(async (req, res) => {
     defaultModel: body.defaultModel,
     models: body.models,
     userAgentMode: body.userAgentMode,
+    tlsMode: body.tlsMode === undefined ? undefined : validateTlsMode(body.tlsMode),
   })
   // 保存后顺手探测一次，让界面立刻知道配得对不对
   let probeInfo = null
@@ -738,6 +741,7 @@ app.post('/api/models', wrap(async (req, res) => {
     baseURL: asString(body.baseURL).trim() || undefined,
     apiKey: body.apiKey === undefined ? undefined : String(body.apiKey),
     userAgentMode: body.userAgentMode,
+    ...(body.tlsMode === undefined ? {} : { tlsMode: validateTlsMode(body.tlsMode) }),
   })
   res.json({ ok: r.ok, base: r.base, models: r.models || [], count: (r.models || []).length, error: r.error })
 }))
@@ -757,8 +761,14 @@ app.post('/api/vlm/models', wrap(async (req, res) => {
   const useTextService = body.useTextService ?? vlmSettings.resolve().useTextService
   if (typeof useTextService !== 'boolean') throw inputError('请选择 VLM 服务连接方式')
   const independentVlm = createLLM({ ...vlmSettings.resolve(), userAgentMode: settings.resolve().userAgentMode,
+    ...(body.tlsMode === undefined ? {} : { tlsMode: validateTlsMode(body.tlsMode) }),
     ...(body.apiKey === '' ? { apiKey: '' } : {}) })
-  const r = useTextService ? await llm.listModels() : await independentVlm.listModels({
+  // 沿用文本连接时也走 vlm 客户端：证书策略是这条图像链路自己的设置，
+  // 用 llm.listModels() 会把它丢掉，导致「允许自签证书」在共享模式下不生效。
+  const r = useTextService ? await vlm.listModels({
+    ...(body.tlsMode === undefined ? {} : { tlsMode: validateTlsMode(body.tlsMode) }),
+    ...(body.apiKey === '' ? { apiKey: '' } : {}),
+  }) : await independentVlm.listModels({
     baseURL: asString(body.baseURL).trim() || undefined,
     apiKey: body.apiKey === undefined ? undefined : String(body.apiKey),
   })

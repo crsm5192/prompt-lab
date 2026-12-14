@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,16 +9,17 @@ import { join } from 'node:path'
 import { EventEmitter, once } from 'node:events'
 import { taskDiagnostics } from './diagnostics.js'
 import { buildSystem, buildUser, styleFor } from './engine.js'
+import { USER_AGENT_HEADERS } from './llm.js'
 
 const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url)))
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 const good = '1girl, solo, white shirt,\nThe woman reads an open book by the window. Warm sunlight falls across the quiet room.'
 
-async function fixture(fallbackToWd14 = true, corruptRules = false) {
+async function fixture(fallbackToWd14 = true, corruptRules = false, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-lab-api-'))
   const rulesPath = join(dir, 'rules.json'), configPath = join(dir, 'config.json')
   const state = { replies: [], requests: [], modelTraffic: [], chatCalls: 0, wdCalls: 0, loaded: true, onChat: null, onChatClose: null }
-  const stub = createServer(async (req, res) => {
+  const stubHandler = async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}
@@ -39,7 +41,15 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
       return res.end(JSON.stringify({ model: 'test-model', choices: [{ message: { content: typeof reply === 'string' ? reply : JSON.stringify(reply) } }] }))
     }
     res.writeHead(404); res.end('{}')
-  })
+  }
+  // 自签证书场景：文本网关也走 https，用来验证「证书校验」在文本链路上同样生效。
+  const stub = options.selfSigned
+    ? createHttpsServer({
+      cert: readFileSync(new URL('./test-fixtures/tls/cert.pem', import.meta.url)),
+      key: readFileSync(new URL('./test-fixtures/tls/key.pem', import.meta.url)),
+    }, stubHandler)
+    : createServer(stubHandler)
+  const scheme = options.selfSigned ? 'https' : 'http'
   const stubPort = await listen(stub)
   const reserved = createServer(), port = await listen(reserved)
   await new Promise((r) => reserved.close(r))
@@ -51,7 +61,7 @@ async function fixture(fallbackToWd14 = true, corruptRules = false) {
   } else {
     writeFileSync(rulesPath, JSON.stringify(rules))
   }
-  writeFileSync(configPath, JSON.stringify({ server: { host: '127.0.0.1', port }, camera: {}, llm: { baseURL: `http://127.0.0.1:${stubPort}/v1`, apiKeyEnv: 'API_TEST_KEY', defaultModel: 'test-model', models: [{ id: 'test-model' }], timeoutSeconds: 5, maxTokens: 1000,
+  writeFileSync(configPath, JSON.stringify({ server: { host: '127.0.0.1', port }, camera: {}, llm: { baseURL: `${scheme}://127.0.0.1:${stubPort}/v1`, apiKeyEnv: 'API_TEST_KEY', defaultModel: 'test-model', models: [{ id: 'test-model' }], timeoutSeconds: 5, maxTokens: 1000,
       highReasoningMaxTokens: { 'test-model': 5000 } },
     wd14: { host: `http://127.0.0.1:${stubPort}`, timeoutSeconds: 5 }, vlm: { enabled: true, fallbackToWd14, timeoutSeconds: 5 }, booru: { enabled: false }, viking: { enabled: false, instances: [] } }))
   const child = spawn(process.execPath, [new URL('./server.js', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')], {
@@ -88,31 +98,36 @@ test('settings choose the workbench UA for previews, probing and subsequent mode
   try {
     const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)))
     const expected = 'PromptLab/' + pkg.version
+    assert.equal(USER_AGENT_HEADERS['prompt-lab'], expected)
     const initial = await f.api('/api/settings')
     assert.equal(initial.body.userAgentMode, 'runtime')
-    assert.equal((await f.api('/api/models', { userAgentMode: 'prompt-lab' })).status, 200)
-    assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/models', ua: expected })
+    for (const [mode, expectedUa] of Object.entries(USER_AGENT_HEADERS)) {
+      assert.equal((await f.api('/api/models', { userAgentMode: mode })).status, 200)
+      assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/models', ua: expectedUa })
+    }
     assert.equal((await f.api('/api/settings')).body.userAgentMode, 'runtime')
 
-    const saved = await f.api('/api/settings', { userAgentMode: 'prompt-lab' })
-    assert.equal(saved.status, 200)
-    assert.equal(saved.body.settings.userAgentMode, 'prompt-lab')
-    assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/models', ua: expected })
-    const result = await f.api('/api/compose', { family: 'anima', brief: 'A cup.', verifyAnchors: false })
-    assert.equal(result.status, 200)
-    assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/chat/completions', ua: expected })
+    for (const [mode, expectedUa] of Object.entries(USER_AGENT_HEADERS)) {
+      const saved = await f.api('/api/settings', { userAgentMode: mode })
+      assert.equal(saved.status, 200)
+      assert.equal(saved.body.settings.userAgentMode, mode)
+      assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/models', ua: expectedUa })
+      const result = await f.api('/api/compose', { family: 'anima', brief: 'A cup.', verifyAnchors: false })
+      assert.equal(result.status, 200)
+      assert.deepEqual(f.state.modelTraffic.at(-1), { path: '/v1/chat/completions', ua: expectedUa })
+    }
 
     const before = f.state.modelTraffic.length
     for (const path of ['/api/settings', '/api/models']) {
       assert.equal((await f.api(path, { userAgentMode: 'unsupported' })).status, 400)
     }
     assert.equal(f.state.modelTraffic.length, before)
-    assert.equal((await f.api('/api/settings')).body.userAgentMode, 'prompt-lab')
+    assert.equal((await f.api('/api/settings')).body.userAgentMode, 'codex-cli')
 
     const reset = await f.api('/api/settings', { userAgentMode: 'runtime' })
     assert.equal(reset.body.settings.userAgentMode, 'runtime')
     assert.equal(f.state.modelTraffic.at(-1).path, '/v1/models')
-    assert.notEqual(f.state.modelTraffic.at(-1).ua, expected)
+    assert.equal(Object.values(USER_AGENT_HEADERS).includes(f.state.modelTraffic.at(-1).ua), false)
   } finally { await f.close() }
 })
 
@@ -219,6 +234,99 @@ test('VLM settings route image requests independently and keep text fallback on 
     await new Promise(resolve => vision.close(resolve))
     await f.close()
   }
+})
+
+test('a self-signed VLM gateway works only after the TLS mode is saved', async () => {
+  const f = await fixture()
+  const cert = readFileSync(new URL('./test-fixtures/tls/cert.pem', import.meta.url))
+  const key = readFileSync(new URL('./test-fixtures/tls/key.pem', import.meta.url))
+  let gatewayHits = 0
+  const gateway = createHttpsServer({ cert, key }, async (req, res) => {
+    gatewayHits++
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url.endsWith('/models')) return res.end('{"data":[{"id":"vision-model"}]}')
+    res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: JSON.stringify({ positive: good }) } }] }))
+  })
+  try {
+    const port = await listen(gateway)
+    const baseURL = `https://127.0.0.1:${port}/v1`
+
+    // 1) 严格校验：保存时探测就失败，错误必须点明自签证书而不是 fetch failed
+    const strict = await f.api('/api/vlm/settings', { useTextService: false, baseURL, apiKey: 'FAKE_VLM_KEY',
+      defaultModel: 'vision-model', models: ['vision-model'] })
+    assert.equal(strict.status, 200)
+    assert.equal(strict.body.settings.tlsMode, 'verify')
+    assert.equal(strict.body.probe.ok, false)
+    assert.match(strict.body.probe.error, /DEPTH_ZERO_SELF_SIGNED_CERT|self-signed|自签/)
+    assert.equal(gatewayHits, 0, '证书被拒时请求不应到达业务处理')
+
+    const blocked = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test' })
+    assert.equal(blocked.status, 502)
+    assert.match(blocked.body.error, /自签|self-signed|DEPTH_ZERO_SELF_SIGNED_CERT/)
+    assert.doesNotMatch(blocked.body.error, /^VLM 反推失败（当前配置不允许降级）：VLM 调用失败（fetch failed）$/)
+
+    // 2) 改为允许自签：探测与反推都应成功
+    const relaxed = await f.api('/api/vlm/settings', { tlsMode: 'allowSelfSigned' })
+    assert.equal(relaxed.status, 200)
+    assert.equal(relaxed.body.settings.tlsMode, 'allowSelfSigned')
+    assert.equal(relaxed.body.probe.ok, true)
+    assert.equal(relaxed.body.probe.tlsMode, 'allowSelfSigned')
+
+    const ok = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test' })
+    assert.equal(ok.status, 200)
+    assert.equal(ok.body.engine, 'vlm')
+
+    // 3) 非法档位必须被拒，且不改变已保存的值
+    assert.equal((await f.api('/api/vlm/settings', { tlsMode: 'off' })).status, 400)
+    assert.equal((await f.api('/api/vlm/settings')).body.tlsMode, 'allowSelfSigned')
+
+    // 4) 改回严格后立即失效，说明策略是每次请求实时生效的
+    await f.api('/api/vlm/settings', { tlsMode: 'verify' })
+    const again = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test' })
+    assert.equal(again.status, 502)
+  } finally {
+    gateway.closeAllConnections?.()
+    await new Promise((r) => gateway.close(r))
+    await f.close()
+  }
+})
+
+test('the text gateway honors its own TLS mode without touching the VLM setting', async () => {
+  // 文本网关自己就是自签的：严格档下连保存都探测失败，放宽后生成正常。
+  const f = await fixture(true, false, { selfSigned: true })
+  try {
+    const strict = await f.api('/api/settings', { tlsMode: 'verify' })
+    assert.equal(strict.status, 200)
+    assert.equal(strict.body.settings.tlsMode, 'verify')
+    assert.equal(strict.body.probe.ok, false)
+    assert.match(strict.body.probe.error, /自签|self-signed|DEPTH_ZERO_SELF_SIGNED_CERT/)
+    // 探测失败期间模型请求根本到不了网关
+    assert.equal(f.state.modelTraffic.length, 0)
+
+    const blocked = await f.api('/api/compose', { family: 'anima', brief: 'A cup.', verifyAnchors: false })
+    assert.equal(blocked.status >= 500, true)
+    assert.equal(f.state.chatCalls, 0)
+
+    const relaxed = await f.api('/api/settings', { tlsMode: 'allowSelfSigned' })
+    assert.equal(relaxed.status, 200)
+    assert.equal(relaxed.body.settings.tlsMode, 'allowSelfSigned')
+    assert.equal(relaxed.body.probe.ok, true)
+    assert.equal(relaxed.body.probe.tlsMode, 'allowSelfSigned')
+
+    const ok = await f.api('/api/compose', { family: 'anima', brief: 'A cup.', verifyAnchors: false })
+    assert.equal(ok.status, 200)
+    assert.equal(f.state.chatCalls, 1)
+
+    // 文本侧放宽不能顺带放宽 VLM：VLM 默认仍是严格校验
+    assert.equal((await f.api('/api/vlm/settings')).body.tlsMode, 'verify')
+
+    // 非法档位拒绝，已保存值不变
+    assert.equal((await f.api('/api/settings', { tlsMode: 'off' })).status, 400)
+    assert.equal((await f.api('/api/settings')).body.tlsMode, 'allowSelfSigned')
+  } finally { await f.close() }
 })
 
 test('a task crossing Shanghai midnight writes each event to its own day', () => {

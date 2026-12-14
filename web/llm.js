@@ -9,11 +9,127 @@
  */
 
 import { createRequire } from 'node:module'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { logModelCall } from './diagnostics.js'
 
 const DEFAULT_TIMEOUT = 180000
+
+/**
+ * TLS 证书校验策略。
+ *
+ * verify：默认，校验证书链与主机名（公网服务都该用这个）。
+ * allowSelfSigned：内网网关常用自签证书，且证书里的 SAN 往往是内网 IP
+ *   （例：10.147.18.100:3443 的证书只写了 192.168.5.100），
+ *   此时浏览器/curl -k 能过，但 Node 内置 fetch 一定失败。
+ *   该档位同时跳过链校验与主机名校验，**只应在明确知道对端是谁时开启**。
+ */
+export const TLS_MODES = Object.freeze(['verify', 'allowSelfSigned'])
+
+export function resolveTlsMode(value) {
+  return TLS_MODES.includes(value) ? value : 'verify'
+}
+
+export function validateTlsMode(value) {
+  if (!TLS_MODES.includes(value)) {
+    throw Object.assign(new Error('TLS 证书校验请选择「严格校验」或「允许自签证书」。'), { status: 400 })
+  }
+  return value
+}
+
+/**
+ * 带 TLS 选项的极简 HTTP 客户端。
+ *
+ * 为什么不用内置 fetch：fetch 不接受 rejectUnauthorized，要绕过只能塞
+ * dispatcher（undici.Agent），而运行镜像是打包产物，容器里 `import('undici')`
+ * 是 ERR_MODULE_NOT_FOUND，不能依赖。node:https 是内置模块，零新增依赖。
+ *
+ * 内置 fetch 会自动跟随重定向，这里补上同样的行为（最多 3 跳），
+ * 否则网关做 http→https 跳转时行为会和以前不一致。
+ *
+ * @returns {Promise<{status:number, ok:boolean, text:string}>}
+ */
+function sendRequest(url, opts = {}) {
+  return sendOnce(url, opts, 0)
+}
+
+function sendOnce(url, { method = 'GET', headers = {}, body = null, signal, tlsMode } = {}, hop) {
+  const u = new URL(url)
+  const isHttps = u.protocol === 'https:'
+  if (!isHttps && u.protocol !== 'http:') {
+    return Promise.reject(Object.assign(new Error('仅支持 http/https 地址'), { networkError: true }))
+  }
+  const payload = body == null ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8')
+  const abortReason = () => signal?.reason ?? Object.assign(new Error('请求已取消'), { name: 'AbortError' })
+
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortReason()); return }
+    const req = (isHttps ? httpsRequest : httpRequest)({
+      hostname: u.hostname.replace(/^\[|\]$/g, ''),
+      port: u.port || (isHttps ? 443 : 80),
+      path: u.pathname + u.search,
+      method,
+      ...(isHttps && tlsMode === 'allowSelfSigned' ? { rejectUnauthorized: false } : {}),
+      headers: { ...(payload ? { 'Content-Length': payload.length } : {}), ...headers },
+    }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('error', (e) => { cleanup(); reject(Object.assign(e, { networkError: true })) })
+      res.on('end', () => {
+        cleanup()
+        const status = res.statusCode || 0
+        const location = res.headers.location
+        if (location && [301, 302, 303, 307, 308].includes(status)) {
+          if (hop >= 3) {
+            reject(Object.assign(new Error('重定向次数过多'), { networkError: true }))
+            return
+          }
+          let next
+          try { next = new URL(location, u).href }
+          catch { reject(Object.assign(new Error('重定向地址无效'), { networkError: true })); return }
+          // 303 与 301/302 的 POST 按浏览器惯例降级为 GET 且不带 body
+          const downgrade = status === 303 || ((status === 301 || status === 302) && method === 'POST')
+          sendOnce(next, { method: downgrade ? 'GET' : method, headers, body: downgrade ? null : body, signal, tlsMode }, hop + 1)
+            .then(resolve, reject)
+          return
+        }
+        resolve({ status, ok: status >= 200 && status < 300, text: Buffer.concat(chunks).toString('utf8') })
+      })
+    })
+    const onAbort = () => req.destroy(abortReason())
+    const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort) }
+    req.on('error', (e) => { cleanup(); reject(Object.assign(e, { networkError: true })) })
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (payload) req.write(payload)
+    req.end()
+  })
+}
+
+/** 把「自签证书」这类底层 code 带进文案，避免只剩一句 fetch failed。 */
+function describeNetworkError(e) {
+  const code = e?.code || e?.cause?.code || ''
+  const base = String(e?.message || e)
+  if (!code || base.includes(code)) return base
+  // 可操作的建议放最前面：接口层的 notes 会截断长度，尾巴容易被切掉。
+  if (code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'SELF_SIGNED_CERT_IN_CHAIN') {
+    return `对端是自签证书，可在 VLM 设置里把「证书校验」改为「允许自签证书」（${code}）`
+  }
+  if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+    return `证书域名与访问地址不一致，可改用证书里的地址或「允许自签证书」（${code}）`
+  }
+  if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH' || code === 'ETIMEDOUT') {
+    return `连不上对端服务（${code}）：请检查地址、端口与容器内网络`
+  }
+  return `${base}（${code}）`
+}
+
 const { version } = createRequire(import.meta.url)('./package.json')
 const APP_USER_AGENT = 'PromptLab/' + version
+export const USER_AGENT_HEADERS = Object.freeze({
+  'prompt-lab': APP_USER_AGENT,
+  'codex-desktop': 'Codex Desktop/0.174.0-alpha.17 (Windows 10.0.19045; x86_64) unknown (codex_desktop; 26.1201.41126)',
+  'codex-cli': 'codex_cli_rs/0.174.0-alpha.17 (Windows 10.0.19045; x86_64) WindowsTerminal',
+})
 
 export function validateReasoningEffort(value) {
   if (!['auto', 'low', 'medium', 'high'].includes(value)) {
@@ -22,11 +138,20 @@ export function validateReasoningEffort(value) {
   return value
 }
 
+export function resolveUserAgentMode(mode) {
+  return mode === 'runtime' || Object.hasOwn(USER_AGENT_HEADERS, mode) ? mode : 'runtime'
+}
+
 export function validateUserAgentMode(mode) {
-  if (mode !== 'runtime' && mode !== 'prompt-lab') {
-    throw Object.assign(new Error('User-Agent 请选择运行时默认或 Prompt Lab。'), { status: 400 })
+  if (mode !== 'runtime' && !Object.hasOwn(USER_AGENT_HEADERS, mode)) {
+    throw Object.assign(new Error('User-Agent 请选择运行时默认、Prompt Lab 或本机 Codex。'), { status: 400 })
   }
   return mode
+}
+
+function userAgentHeader(mode) {
+  const ua = Object.hasOwn(USER_AGENT_HEADERS, mode) ? USER_AGENT_HEADERS[mode] : ''
+  return ua ? { 'User-Agent': ua } : {}
 }
 
 export function normalizeBaseURL(value) {
@@ -107,19 +232,20 @@ export function createLLM(provider) {
       input: opts.image ? 'image' : 'text', reasoningEffort: body.reasoning_effort || 'auto',
       timeoutMs: thisTimeout, outcome: 'network_error' }
     try {
-      const res = await fetch(`${b}/chat/completions`, {
+      const res = await sendRequest(`${b}/chat/completions`, {
         method: 'POST',
+        tlsMode: resolveTlsMode(cfg.tlsMode),
         headers: {
           'Content-Type': 'application/json',
-          ...(cfg.userAgentMode === 'prompt-lab' ? { 'User-Agent': APP_USER_AGENT } : {}),
+          ...userAgentHeader(cfg.userAgentMode),
           ...(k ? { Authorization: `Bearer ${k}` } : {}),
         },
-        body: JSON.stringify(body),
+        body,
         signal: ctrl.signal,
       })
 
       trace.status = res.status
-      const text = await res.text()
+      const text = res.text
       if (!res.ok) {
         trace.outcome = 'gateway_http'
         if (body.reasoning_effort && [400, 422].includes(res.status) && /reasoning[_ -]effort/i.test(text)) {
@@ -160,6 +286,7 @@ export function createLLM(provider) {
       if (ctrl.signal.aborted) trace.outcome = opts.signal?.aborted ? 'client_cancelled' : 'timeout'
       if (opts.signal?.aborted) throw opts.signal.reason
       if (e.name === 'AbortError') throw new Error(`模型调用超时（${thisTimeout / 1000}s）`)
+      if (e.networkError) throw Object.assign(new Error(describeNetworkError(e)), { networkError: true, code: e.code })
       throw e
     } finally {
       logModelCall({ ...trace, ms: Date.now() - t0 })
@@ -189,14 +316,15 @@ export function createLLM(provider) {
     if (!b) return { ok: false, base: b, models: [], error: 'API URL 未配置' }
 
     try {
-      const res = await fetch(`${b}/models`, {
+      const res = await sendRequest(`${b}/models`, {
+        tlsMode: resolveTlsMode(override.tlsMode === undefined ? cfg.tlsMode : override.tlsMode),
         headers: {
-          ...(uaMode === 'prompt-lab' ? { 'User-Agent': APP_USER_AGENT } : {}),
+          ...userAgentHeader(uaMode),
           ...(k ? { Authorization: `Bearer ${k}` } : {}),
         },
         signal: AbortSignal.timeout(20000),
       })
-      const text = await res.text()
+      const text = res.text
       if (!res.ok) {
         return { ok: false, base: b, models: [], error: `HTTP ${res.status}：${text.slice(0, 200)}` }
       }
@@ -214,7 +342,8 @@ export function createLLM(provider) {
       }
       return { ok: true, base: b, models: ids.map((id) => ({ id })), raw: ids.length }
     } catch (e) {
-      const msg = e.name === 'TimeoutError' ? '请求超时（20s）' : String(e.message || e)
+      const msg = e.name === 'TimeoutError' ? '请求超时（20s）'
+        : (e.networkError ? describeNetworkError(e) : String(e.message || e))
       return { ok: false, base: b, models: [], error: msg }
     }
   }
@@ -227,6 +356,7 @@ export function createLLM(provider) {
       ok: r.ok,
       base: r.base,
       model: cfg.defaultModel || '',
+      tlsMode: resolveTlsMode(cfg.tlsMode),
       available: r.models.length,
       sample: r.models.slice(0, 20).map((m) => m.id),
       error: r.error,

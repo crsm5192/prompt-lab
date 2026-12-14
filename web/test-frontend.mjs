@@ -39,6 +39,51 @@ test('native weight guidance is shown for Nibbles', () => {
   assert.ok($('naiProfile').querySelector('option[value="native"]').textContent.includes('[文本::数值]'))
 })
 
+test('settings UA menu exposes local Codex presets and submits the chosen mode', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  for (const select of document.querySelectorAll('select')) {
+    Object.defineProperty(select, 'value', {
+      get() { return this.querySelector('option[selected]')?.value ?? this.querySelector('option')?.value ?? '' },
+      set(value) {
+        for (const option of this.querySelectorAll('option')) {
+          if (option.value === value) option.setAttribute('selected', '')
+          else option.removeAttribute('selected')
+        }
+      },
+    })
+  }
+  const values = [...$('setUserAgentMode').querySelectorAll('option')].map(o => o.value)
+  assert.deepEqual(values, ['runtime', 'prompt-lab', 'codex-desktop', 'codex-cli'])
+  assert.deepEqual([...$('setTls').querySelectorAll('option')].map(o => o.value), ['verify', 'allowSelfSigned'])
+  const requests = []
+  let saved = { baseURL: 'https://api.example/v1', userAgentMode: 'codex-desktop', tlsMode: 'verify', defaultModel: 'gpt-test', hasApiKey: true, models: [{ id: 'gpt-test' }] }
+  const context = vm.createContext({ document, $, fetchedModels: [], setTab() {}, loadVlmSettings: async () => {},
+    api: async () => saved,
+    post: async (path, body) => {
+      requests.push({ path, body: structuredClone(body) })
+      if (path === '/models') return { ok: true, models: [{ id: 'gpt-test' }] }
+      saved = { ...saved, ...body }
+      return { ok: true, settings: saved, probe: { ok: true, available: 1 } }
+    } })
+  vm.runInContext(helpers + segment('// ── 设置：', '// ── VLM 独立配置'), context)
+  await vm.runInContext('loadSettings()', context)
+  assert.equal($('setUserAgentMode').value, 'codex-desktop')
+  assert.equal($('setTls').value, 'verify')
+  $('setUserAgentMode').value = 'codex-cli'
+  $('setTls').value = 'allowSelfSigned'
+  await $('fetchModels').onclick()
+  assert.equal(requests.at(-1).path, '/models')
+  assert.equal(requests.at(-1).body.userAgentMode, 'codex-cli')
+  assert.equal(requests.at(-1).body.tlsMode, 'allowSelfSigned')
+  await $('saveSettings').onclick()
+  assert.equal(requests.at(-1).path, '/settings')
+  assert.equal(requests.at(-1).body.userAgentMode, 'codex-cli')
+  assert.equal(requests.at(-1).body.tlsMode, 'allowSelfSigned')
+  // 保存后按服务端回值回填，避免界面与服务端不一致
+  assert.equal($('setTls').value, 'allowSelfSigned')
+})
+
 test('composition selection is submitted for generation and refinement', async () => {
   const { document } = parseHTML(source)
   document.querySelector('#composition option[value="scale_contrast"]').selected = true
@@ -80,7 +125,7 @@ test('VLM form saves and reloads its own connection, model, effort and key state
     })
   }
   const requests = []
-  let saved = { useTextService: true, baseURL: '', defaultModel: '', reasoningEffort: 'auto', hasApiKey: false, models: [] }
+  let saved = { useTextService: true, baseURL: '', defaultModel: '', reasoningEffort: 'auto', tlsMode: 'verify', hasApiKey: false, models: [] }
   let delayModels = false, replyModels
   const context = vm.createContext({ document, $, setTab() {}, api: async () => saved,
     post: async (path, body) => {
@@ -110,12 +155,20 @@ test('VLM form saves and reloads its own connection, model, effort and key state
   assert.equal(requests.at(-1).path, '/vlm/settings', $('vlmSettingsOut').textContent)
   assert.equal(requests.at(-1).body.defaultModel, 'vision-a')
   assert.equal(requests.at(-1).body.reasoningEffort, 'high')
+  assert.equal(requests.at(-1).body.tlsMode, 'verify')
   assert.equal(requests.at(-1).body.useTextService, false)
   assert.equal($('setVlmKey').value, '')
   assert.equal($('saveVlmSettings').disabled, false)
   assert.equal($('setVlmModelManual').value, 'vision-a')
   assert.equal($('setVlmEffort').value, 'high')
+  assert.equal($('setVlmTls').value, 'verify')
   assert.ok(!$('vlmSettingsOut').textContent.includes('FAKE_VLM_FORM_KEY'))
+  $('setVlmTls').value = 'allowSelfSigned'
+  await $('fetchVlmModels').onclick()
+  assert.equal(requests.at(-1).body.tlsMode, 'allowSelfSigned')
+  await $('saveVlmSettings').onclick()
+  assert.equal(requests.at(-1).body.tlsMode, 'allowSelfSigned')
+  assert.equal($('setVlmTls').value, 'allowSelfSigned')
   await $('saveVlmSettings').onclick()
   assert.equal(Object.hasOwn(requests.at(-1).body, 'apiKey'), false)
   $('setVlmKeyClear').onclick()
