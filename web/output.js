@@ -1,7 +1,7 @@
 import { fieldText, layoutInstruction } from './engine.js'
 import { normalizeLayoutOutput } from './moss-layout.js'
 import { isCompositionMode } from './art-direction.js'
-import { nibblesIssues } from './nibbles.js'
+import { nibblesCheck } from './nibbles.js'
 import { validateReasoningEffort } from './llm.js'
 
 export function inputError(message) {
@@ -37,8 +37,9 @@ export function validateTask(payload, reverse = false) {
 export function validateOutput(text, family, params = {}) {
   const value = fieldText(text).trim()
   const issues = []
+  const advisories = []
   if (!value || /^(?:\.{2,}|…+|null|undefined|\[object Object\])$/i.test(value)) {
-    return { valid: false, unusable: true, issues: ['提示词为空或只有占位内容'] }
+    return { valid: false, unusable: true, issues: ['提示词为空或只有占位内容'], advisories }
   }
   const kind = family?.kind || 'tag'
   if (kind === 'NL+layout' && value.startsWith('{')) {
@@ -51,7 +52,11 @@ export function validateOutput(text, family, params = {}) {
   if (!value.startsWith('{') && /^(?:(?:a|an|the)\s+)?(?:(?:full[- ]body|half[- ]body|close[- ]up|eye[- ]level|wide[- ]angle|vertical|horizontal|detailed|cinematic)\s+){0,4}caption\s+(?:of|depicting|showing)\b/i.test(prose)) {
     issues.push('正文混入了 caption of 等提示词介绍语，应直接描述可见画面')
   }
-  if (kind === 'Nibbles') issues.push(...nibblesIssues(value))
+  if (kind === 'Nibbles') {
+    const check = nibblesCheck(value)
+    issues.push(...check.errors)
+    advisories.push(...check.advisories)
+  }
   if (kind !== 'Nibbles' && /[\u4e00-\u9fff\u3040-\u30ff]/.test(prose) && !value.startsWith('{')) {
     issues.push('画面描述应使用英文；要渲染的原语言文字请用引号包裹')
   }
@@ -66,7 +71,7 @@ export function validateOutput(text, family, params = {}) {
   } else if (kind === 'tag' && sentences.length) {
     issues.push('本族要求逗号分隔的英文短标签，不能使用自然语言长句')
   }
-  return { valid: !issues.length, unusable: false, issues }
+  return { valid: !issues.length, unusable: false, issues, advisories }
 }
 
 export function repairInstruction(family, issues) {

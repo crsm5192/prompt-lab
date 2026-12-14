@@ -9,6 +9,7 @@ import { createLLM } from './llm.js'
 import { createBooru, createViking } from './services.js'
 import { createRuleStore, validateRules } from './rule-store.js'
 import { validateOutput, validateTask, compileResultLayout } from './output.js'
+import { cleanNibbles, nibblesCheck } from './nibbles.js'
 import { buildUser } from './engine.js'
 import { buildSystem } from './engine.js'
 import { reviewPrompt } from './prompt-quality.js'
@@ -104,6 +105,41 @@ test('rules refresh, reject invalid saves, preserve bind inode and recover from 
     assert.match(recovered.warning, /规则文件无效/)
     assert.throws(() => validateRules({ ...rules, families: { ...rules.families, anima: { ...rules.families.anima, sharedBlocks: ['missing'] } } }))
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('Nibbles lint separates hard errors from non-blocking advisories', () => {
+  const valid = nibblesCheck('An anime illustration by [@artist one::1.3] with a blue dress. [bbox:0,0,500,1000] person;')
+  assert.equal(valid.valid, true)
+  assert.deepEqual(valid.errors, [])
+  assert.equal(valid.metrics.weightCount, 1)
+  const advisory = nibblesCheck('portrait, full body, boots, [soft light::-0.8], [blue dress::1.9]')
+  assert.equal(advisory.valid, true)
+  assert.deepEqual(advisory.errors, [])
+  assert.deepEqual(advisory.issues, [])
+  assert.ok(advisory.advisories.some((item) => /负权重/.test(item)))
+  assert.ok(advisory.advisories.some((item) => /权重超过 1.8/.test(item)))
+  const artists = nibblesCheck('@a and @b in 2025, @c, @d, @e, @f, @g')
+  assert.equal(artists.metrics.artistCount, 7)
+  assert.ok(artists.advisories.some((item) => /画师超过 5/.test(item)))
+  const hard = nibblesCheck('best quality, low quality, [hat:1.2], no watermark, [x::2.7]')
+  assert.equal(hard.valid, false)
+  assert.ok(hard.errors.some((item) => /质量档/.test(item)))
+  assert.ok(hard.errors.some((item) => /单冒号/.test(item)))
+  assert.ok(hard.errors.some((item) => /否定排斥词/.test(item)))
+  assert.ok(hard.errors.some((item) => /2.5/.test(item)))
+  assert.equal(nibblesCheck('「best quality, low quality」').valid, true)
+})
+
+test('Nibbles cleanup and output validation expose advisories without retry errors', () => {
+  assert.equal(cleanNibbles('artist:yoneyama_mai, [blue_hair::1.5], (soft_light:1.2)'), '@yoneyama mai, [blue_hair::1.5], soft light')
+  const family = rules.families.nibbles
+  const result = validateOutput('portrait, skirt, boots, [hat::1.9]', family)
+  assert.equal(result.valid, true)
+  assert.ok(result.advisories.length > 0)
+  assert.deepEqual(result.issues, [])
+  const invalid = validateOutput('artist:yoneyama_mai, [hat:1.2]', family)
+  assert.equal(invalid.valid, false)
+  assert.ok(invalid.issues.some((item) => /artist/.test(item)))
 })
 
 test('real malformed output samples and empty task inputs are detected', () => {

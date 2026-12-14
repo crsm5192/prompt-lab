@@ -35,33 +35,101 @@ export function cleanNibbles(text) {
   })
 }
 
-export function nibblesIssues(text) {
-  return withQuotedText(text, (body) => {
-    const issues = []
-    for (const [pattern, message] of [
-      [/\b(?:best|good|low|worst) quality\b|最佳画质|良好画质|较低画质|最低画质|(?:最高|良好な|最低|低)画質/gi, '质量档只写一次'],
-      [/\b(?:high|low) visual complexity\b|[高低]视觉复杂度|视觉复杂度[很较]?[高低]|視覚的複雑度が[高低]い/gi, '视觉复杂度只写一次'],
-    ]) {
-      if ((body.match(pattern) || []).length > 1) issues.push(message)
+const HARD_WEIGHT = /(?<!\\)\[[^\[\]\r\n]+?::[^\S\r\n]*[+-]?(?:\d+(?:\.\d*)?|\.\d+)[^\S\r\n]*\]/g
+const qualityWord = /\b(?:best|good|low|worst) quality\b|最佳画质|良好画质|较低画质|最低画质|(?:最高|良好な|最低|低)画質/gi
+const complexityWord = /\b(?:high|low) visual complexity\b|[高低]视觉复杂度|视觉复杂度[很较]?[高低]|視覚的複雑度が[高低]い/gi
+const heavyRenderTerms = [
+  'subsurface scattering', 'volumetric dust', 'hyper-detailed', 'intricate details',
+  'high contrast', 'deep shadows', 'dramatic lighting', 'cinematic lighting',
+  'cinematic rim', 'impasto', 'cel shading', 'vivid colors', 'rich saturation',
+]
+const positiveNegation = /\b(?:no|without|free of|avoid|exclude)\s+(?:(?:any|all)\s+)?(?:text|typography|letters?|watermark(?:s)?|signature|logo|blur)\b|无文字|无水印|无签名|不要水印|不要文字|避免文字|排除水印/i
+const artistToken = /@([A-Za-z0-9][A-Za-z0-9_.-]*(?:\s+\([A-Za-z0-9 _.'-]+\))?)/g
+
+function addUnique(list, message) {
+  if (!list.includes(message)) list.push(message)
+}
+
+export function nibblesCheck(text) {
+  return withQuotedText(String(text || ''), (body) => {
+    const errors = []
+    const advisories = []
+    const addError = (message) => addUnique(errors, message)
+    const addAdvice = (message) => addUnique(advisories, message)
+    const qualityHits = body.match(qualityWord) || []
+    const complexityHits = body.match(complexityWord) || []
+    if (qualityHits.length > 1) addError('质量档只写一次')
+    if (complexityHits.length > 1) addError('视觉复杂度只写一次')
+
+    const weights = []
+    for (const match of body.matchAll(/(?<!\\)\[([^\[\]\r\n]+?)::\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\]/g)) {
+      const value = Number(match[2])
+      weights.push({ content: match[1], value, raw: match[0] })
+      if (value < 0) addAdvice('负权重当前版本可能不起效，排斥项请移入独立 Negative Prompt')
+      if (value > 2.5) addError('权重超过建议上限 2.5，容易导致结构畸变')
+      else if (value > 1.8) addAdvice('权重超过 1.8，属于高风险过载区，常规强化建议控制在 1.10–1.40')
     }
-    const blocks = body.replace(nativeWeights, '加权文本').split(/\[\s*bbox\b/i).slice(1)
-    for (const block of blocks) {
-      const box = block.match(/^:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]\s*([^;；]+?)[;；]/)
-      if (!box || !box[5].trim()) {
-        issues.push('局部框需写成 [bbox:x1,y1,x2,y2] 局部描述;')
-        break
+    const withoutNative = body.replace(HARD_WEIGHT, '加权文本')
+    const fullWidth = withoutNative.match(/【[^】]*[:：]{1,2}\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)】|\[[^\]]*：：\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\]/)
+    if (fullWidth) addError('检测到全角括号或全角冒号权重，请改为英文半角 [text::1.2]')
+    const singleColon = withoutNative.match(/\[(?![^\]]*::)(?!bbox:)([^\[\]:\n]+:\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+))\]/i)
+    if (singleColon) addError('方括号权重必须使用双冒号 [text::1.2]，单冒号不会生效')
+    const sdWeight = withoutNative.match(/\([^()\n]+:\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\)/)
+    if (sdWeight) addError('检测到传统 SD 圆括号权重，请统一改为 [text::weight]')
+    const tripleParens = withoutNative.match(/\(\(\([^()]+\)\)\)/)
+    if (tripleParens) addError('检测到传统 SD 多层圆括号加权，请改为 [text::1.2]')
+    const naiWeight = withoutNative.match(/(?<!\[)-?[0-9]+(?:\.[0-9]+)?::[^:\n]+::/)
+    if (naiWeight) addError('检测到 NAI 后置双冒号语法 w::text::，请改为 [text::w]')
+    const legacyArtist = withoutNative.match(/\bartist\s*[:：]\s*[A-Za-z0-9_ ()-]+/i)
+    if (legacyArtist) addError('画师前缀不要用 artist:xxx，请改为 @artist name')
+    const escapedArtist = withoutNative.match(/@[^,\[\]\n]*\\[()]/)
+    if (escapedArtist) addError('画师消歧括号直接保留英文圆括号 @artist (alias)，不要加反斜杠')
+    const artistSyntax = body.replace(nativeWeights, '')
+    const underscoreArtist = artistSyntax.match(/@[A-Za-z0-9]+_[A-Za-z0-9_]+/)
+    if (underscoreArtist) addError('@artist 名称中间禁止保留下划线 _，请全部替换为空格')
+    const curly = withoutNative.match(/\{+[^{}\n]{1,60}\}+/)
+    if (curly) addError('检测到旧 NAI 花括号语法，请改为 [tag::1.15] 或自然语言描述')
+    const negative = withoutNative.match(positiveNegation)
+    if (negative) addError('正面提示词含否定排斥词，会反向激活文字或水印注意力；请移入 Negative Prompt')
+
+    const artists = [...body.matchAll(artistToken)].map((match) => match[1].trim()).filter(Boolean)
+    const uniqueArtists = [...new Set(artists.map((name) => name.toLowerCase()))]
+    if (uniqueArtists.length > 5) addAdvice('画师超过 5 位，跨流派混搭容易互相抵消，建议控制在 2–5 位')
+    const nonArtistWeights = weights.filter(({ content }) => !/@[A-Za-z0-9]/.test(content))
+    if (nonArtistWeights.length > 5) addAdvice('非画师局部加权超过 5 处，建议只保留关键锚点')
+    const heavyHits = heavyRenderTerms.filter((term) => withoutNative.toLowerCase().includes(term))
+    if (uniqueArtists.length && heavyHits.length >= 4) addAdvice('画师串同时堆叠过多重光影/厚涂词，可能肘击原有画风')
+    if (/\bsoft linework\b/i.test(withoutNative) && /\b(?:sharp focus|intricate details)\b/i.test(withoutNative)) addAdvice('soft linework 与 sharp focus / intricate details 同时出现，线条软硬指向存在对冲')
+    if (/\b(?:portrait|close[- ]?up|upper body|bust(?: shot|[- ]up)?)\b|头像|面部特写|胸像|半身像/i.test(withoutNative)
+      && /\b(?:skirt|shorts|pants|trousers|thigh[- ]?highs?|pantyhose|stockings|kneehighs|shoes|boots|sandals|sneakers|loafers|heels|barefoot|bare feet)\b|短裙|短裤|长裤|丝袜|过膝袜|连裤袜|皮鞋|靴子|凉鞋|赤脚/i.test(withoutNative)) {
+      addAdvice('当前景别出现了腰线以下的服装或鞋袜词，可能把镜头拉远；请按可见裁切线删减')
+    }
+
+    const bboxBlocks = withoutNative.split(/\[\s*bbox\b/i).slice(1)
+    for (const block of bboxBlocks) {
+      const match = block.match(/^:\s*([^\]]+)\]([^;；\n]*)([;；]?)/)
+      if (!match) { addError('局部框需写成 [bbox:x1,y1,x2,y2] 局部描述;'); break }
+      const coords = match[1].split(',').map((part) => part.trim())
+      if (coords.length !== 4 || !coords.every((part) => /^\d+$/.test(part))) {
+        addError('bbox 坐标必须是 4 个 0–1000 的整数'); break
       }
-      const [left, top, right, bottom] = box.slice(1, 5).map(Number)
+      const [left, top, right, bottom] = coords.map(Number)
       if (left >= right || top >= bottom || right > 1000 || bottom > 1000) {
-        issues.push('bbox 使用 0–1000 的画布坐标，左边界须小于右边界，上边界须小于下边界')
-        break
+        addError('bbox 使用 0–1000 的画布坐标，左边界须小于右边界，上边界须小于下边界'); break
       }
+      if (!match[2].trim()) addError('局部框后必须写可见的局部描述')
+      if (!match[3]) addAdvice('bbox 局部描述建议以英文或中文分号 ; 收尾，便于后续分段')
     }
-    if (/^(?:(?:\d+(?:girl|boy)s?|solo|anime illustration|(?:best|good|low|worst) quality)[\s,，]*)+$/i.test(body)) {
-      issues.push('请补充可见的主体、动作或场景')
-    }
-    return issues
+    if (/^(?:(?:\d+(?:girl|boy)s?|solo|anime illustration|(?:best|good|low|worst) quality)[\s,，]*)+$/i.test(body)) addAdvice('请补充可见的主体、动作或场景，不要只写泛化标签')
+    return { valid: errors.length === 0, errors, advisories, issues: [...errors], metrics: {
+      charCount: String(text || '').length, artistCount: uniqueArtists.length, weightCount: weights.length,
+      bboxCount: bboxBlocks.length, qualityCount: qualityHits.length, complexityCount: complexityHits.length,
+    } }
   })
+}
+
+export function nibblesIssues(text) {
+  return nibblesCheck(text).errors
 }
 
 // Local assembly keeps the user's wording. The selected language affects only
@@ -107,9 +175,9 @@ export function assembleNibbles(options) {
   }
   if (boxes.trim() && !/^\[bbox:/i.test(boxes.trim())) throw new RangeError('局部描述须以 [bbox:x1,y1,x2,y2] 开头')
   const positive = cleanNibbles([header, brief.trim(), boxes.trim()].filter(Boolean).join('\n\n'))
-  const issues = nibblesIssues(positive)
-  if (issues.length) throw new RangeError(issues.join('；'))
-  return { positive, negative: '', params: size ? { size } : {} }
+  const check = nibblesCheck(positive)
+  if (check.errors.length) throw new RangeError(check.errors.join('；'))
+  return { positive, negative: '', params: size ? { size } : {}, validation: check }
 }
 
 // Emphasis can span tags or weight groups. Drop only matched, unescaped pairs.

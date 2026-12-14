@@ -29,7 +29,7 @@ import { searchCharacter, verifyAnchors, applyAnchorFix } from './character.js'
 import { detectRefusal, extractTagsFromVlm } from './vlm.js'
 import { createRuleStore } from './rule-store.js'
 import { qualityDirection } from './art-direction.js'
-import { assembleNibbles, convertNai, nibblesIssues } from './nibbles.js'
+import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError } from './output.js'
 import {
@@ -592,6 +592,9 @@ function finishResult(result, family, retried = false, payload = {}, repairAttem
       budget: { unit: 'token', targetMax: budget.maxTokens, hardMax: budget.maxTokens, enforced: true } }
   }
   if (!result.validation.valid) result.notes.unshift('⚠ 输出格式仍需调整：' + result.validation.issues.join('；'))
+  if (result.validation.advisories?.length) {
+    for (const advisory of [...result.validation.advisories].reverse()) result.notes.unshift('建议：' + advisory)
+  }
   if (!result.quality.valid) result.notes.unshift('⚠ 提示词仍需检查：' + result.quality.issues.join('；'))
   if (ruleStore.warning) result.notes.unshift('⚠ ' + ruleStore.warning)
   return result
@@ -793,8 +796,10 @@ app.post('/api/nibbles/assemble', wrap(async (req, res) => {
   try {
     const result = assembleNibbles(req.body || {})
     const notes = []
+    const validation = result.validation || nibblesCheck(result.positive)
+    if (validation.advisories?.length) notes.push(...validation.advisories.map((item) => '建议：' + item))
     const length = checkLengthAndRepeat(result.positive, family, notes)
-    res.json({ ok: true, family: 'nibbles', familyLabel: family.label, ...result, length, notes })
+    res.json({ ok: true, family: 'nibbles', familyLabel: family.label, ...result, validation, length, notes })
   } catch (error) {
     if (error instanceof RangeError) throw inputError(error.message)
     throw error
@@ -812,10 +817,12 @@ app.post('/api/nibbles/convert', wrap(async (req, res) => {
     if (error instanceof RangeError) throw inputError(error.message)
     throw error
   }
+  const validation = profile === 'sd' ? { valid: true, errors: [], advisories: [], issues: [], metrics: null }
+    : nibblesCheck(result.positive)
   const notes = profile === 'sd' ? ['已保留 SD 权重，供解析这种语法的工作流使用。']
-    : ['已转换为 Nibbles 标签，可直接复制，或拿去润色为自然语言。', ...nibblesIssues(result.positive)]
+    : ['已转换为 Nibbles 标签，可直接复制，或拿去润色为自然语言。', ...validation.errors, ...validation.advisories.map((item) => '建议：' + item)]
   const length = checkLengthAndRepeat(result.positive, family, notes)
-  res.json({ ok: true, family: 'nibbles', familyLabel: family.label, ...result, length, notes })
+  res.json({ ok: true, family: 'nibbles', familyLabel: family.label, ...result, validation, length, notes })
 }))
 
 app.post('/api/compose', wrap(async (req, res) => {
