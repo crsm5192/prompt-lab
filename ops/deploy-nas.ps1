@@ -38,7 +38,9 @@ foreach($item in $services){
 }
 $files=@($files | Sort-Object)
 $fingerprintText=($files | ForEach-Object {$_+' '+(Get-FileHash -LiteralPath (Join-Path $repoRoot $_)).Hash}) -join "`n"
-$fingerprint=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($fingerprintText))).ToLowerInvariant()
+# Windows PowerShell 5.1 没有 SHA256::HashData / Convert::ToHexString，这里用兼容写法。
+$sha256=[Security.Cryptography.SHA256]::Create()
+try{$fingerprint=(($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($fingerprintText)))|ForEach-Object{$_.ToString('x2')}) -join ''}finally{$sha256.Dispose()}
 $version='r-'+[DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyyMMddHHmmss')+'-'+$fingerprint.Substring(0,10)
 $revision=(& git -C $repoRoot rev-parse HEAD).Trim()
 if((& git -C $repoRoot status --porcelain -- web wd14 ops)){ $revision+='-dirty' }
@@ -68,6 +70,22 @@ if($ParamikoPythonPath){
 $sshOptions=@($sshWrapper)+@('-o',"BatchMode=$batchMode",'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-p',"$SshPort")
 $scpOptions=@($scpWrapper)+@('-o',"BatchMode=$batchMode",'-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=20','-P',"$SshPort")
 $target="${NasUser}@${NasHost}"
+
+# Windows PowerShell 5.1 会把原生命令写到 stderr 的正常输出（docker build 进度、
+# git 的换行提示）当成终止性错误，导致远端部署脚本被提前掐断、容器还没切换就退出。
+# 这里只对原生命令临时放宽，退出码仍由每次调用后的 $LASTEXITCODE 检查兜住。
+function Invoke-RemoteScript([string]$script,[string]$argumentString){
+    $previous=$ErrorActionPreference
+    $ErrorActionPreference='Continue'
+    try{
+        if([string]::IsNullOrEmpty($script)){
+            & $sshCommand @sshOptions $target $argumentString | Out-Host
+        }else{
+            $script | & $sshCommand @sshOptions @stdinOption $target $argumentString | Out-Host
+        }
+        return $LASTEXITCODE
+    }finally{$ErrorActionPreference=$previous}
+}
 if($DryRun){
     $remoteDryRun=@'
 set -eu
@@ -87,8 +105,7 @@ if [ -d "$root/web/data" ]; then printf 'protected|web/data|present\n'; else pri
 '@
     $remoteDryRun=$remoteDryRun.Replace("`r`n","`n")
     $remoteCommand="tr -d '\r' | sh -s -- '$RemoteRoot' '$($services -join ' ')'"
-    $remoteDryRun | & $sshCommand @sshOptions @stdinOption $target $remoteCommand
-    if($LASTEXITCODE -ne 0){throw 'Read-only deployment preflight failed'}
+    if((Invoke-RemoteScript $remoteDryRun $remoteCommand) -ne 0){throw 'Read-only deployment preflight failed'}
     Write-Output "DRY RUN ONLY: no archive, release directory, upload, image build or container change"
     Write-Output "Destination ${target}:${RemoteRoot}; services $($services -join ',')"
     Write-Output "Planned version $version; revision $revision; source $($fingerprint.Substring(0,12))"
@@ -100,8 +117,8 @@ New-Item -ItemType Directory -Path $ArtifactDirectory -Force | Out-Null
 $archive=Join-Path $ArtifactDirectory "$version.tar.gz"
 & tar -czf $archive -C $repoRoot @files
 if($LASTEXITCODE -ne 0){throw 'Source archive failed'}
-& $sshCommand @sshOptions $target "set -eu; test -d '$RemoteRoot'; umask 077; mkdir -p '$release'; test `"`$(readlink -f '$RemoteRoot')`" = '$RemoteRoot'; test `"`$(readlink -f '$release')`" = '$release'; chmod 700 '$release'"
-if($LASTEXITCODE -ne 0){throw 'Remote staging failed'}
+$stagingCommand="set -eu; test -d '$RemoteRoot'; umask 077; mkdir -p '$release'; test `"`$(readlink -f '$RemoteRoot')`" = '$RemoteRoot'; test `"`$(readlink -f '$release')`" = '$release'; chmod 700 '$release'"
+if((Invoke-RemoteScript '' $stagingCommand) -ne 0){throw 'Remote staging failed'}
 & $scpCommand @scpOptions $archive "${target}:$release/incoming.tar.gz"
 if($LASTEXITCODE -ne 0){throw 'Source upload failed'}
 $metadata=[ordered]@{version=$version;revision=$revision;sourceSha256=$fingerprint;services=$services;files=$files;host=$NasHost;root=$RemoteRoot;pythonPackageIndex=$PythonPackageIndex}
@@ -215,6 +232,5 @@ trap - EXIT
 '@
 $remoteScript=$remoteScript.Replace("`r`n","`n")
 $remoteCommand="tr -d '\r' | sh -s -- '$RemoteRoot' '$version' '$revision' '$($services -join ' ')' '$PythonPackageIndex'"
-$remoteScript | & $sshCommand @sshOptions @stdinOption $target $remoteCommand
-if($LASTEXITCODE -ne 0){throw "Deployment failed; inspect $release"}
+if((Invoke-RemoteScript $remoteScript $remoteCommand) -ne 0){throw "Deployment failed; inspect $release"}
 Write-Output "Release $version; metadata $metadataPath; rollback $release/rollback.sh"
