@@ -32,6 +32,9 @@ wd14/data/
 images/
 **/*.bak
 
+# 本地工作目录（部署产物、临时补丁、拆分脚本，不属于代码）
+work/
+
 # 本地私有文档（含个人部署拓扑，不属于代码）
 DEPLOYED.md
 inject-key.sh
