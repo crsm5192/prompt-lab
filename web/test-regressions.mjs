@@ -10,8 +10,7 @@ import { createBooru, createViking } from './services.js'
 import { createRuleStore, validateRules } from './rule-store.js'
 import { validateOutput, validateTask, compileResultLayout } from './output.js'
 import { cleanNibbles, nibblesCheck } from './nibbles.js'
-import { buildUser } from './engine.js'
-import { buildSystem } from './engine.js'
+import { buildUser, buildSystem, finalizeText, stripForbidden, stripQualityAndSafety } from './engine.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { COMPOSITION_MODES, resolveComposition } from './art-direction.js'
 
@@ -337,4 +336,71 @@ test('iteration budgets cover text families and leave structured Layout data int
   const checked = reviewPrompt(layout, rules.families.moss, { mode: 'iterate', feedback: 'Keep the Layout.' })
   assert.equal(checked.valid, true)
   assert.equal(checked.budget, null)
+})
+
+test('post-processing preserves paragraph blank lines while collapsing horizontal extra whitespace', () => {
+  const multiPara = [
+    'A watercolor illustration of a young botanist in a cream linen apron and closed-toe dark brown leather ankle boots.',
+    'She kneels beside a low wooden bench, holding a terracotta pot with both hands while her gaze rests on a sprouting fern.',
+    'Terracotta pots and glass jars occupy the foreground greenhouse table, with misty glass panes receding into the background.\n\n\nWarm morning sunlight filters through the upper panes, casting soft pale-gold washes across rough paper grain.',
+  ].join('\r\n \r\n')
+  const cleaned = finalizeText(multiPara, rules.families.moss, rules)
+  const paragraphs = cleaned.split('\n\n')
+  assert.equal(paragraphs.length, 4)
+  assert.ok(!cleaned.includes('\n\n\n'))
+  assert.ok(!cleaned.includes('\r'))
+
+  const withForbiddenAndQuality = 'masterpiece, First paragraph with   extra   spaces, @some_artist // inline note\n\nbest quality, Second paragraph stays separated.'
+  const stripped = stripQualityAndSafety(stripForbidden(withForbiddenAndQuality, rules.wording))
+  assert.equal(stripped, 'First paragraph with extra spaces\n\nSecond paragraph stays separated.')
+
+  const animaTwoLine = '1girl, solo, masterpiece, brown boots\nShe stands by the window in warm afternoon light.'
+  assert.equal(finalizeText(animaTwoLine, rules.families.anima, rules), '1girl, solo, brown boots\nShe stands by the window in warm afternoon light.')
+})
+
+test('quality review catches negative and occluded-anatomy token leaks without flagging quoted text or reverse mode', () => {
+  const badCases = [
+    'She wears closed dark leather boots with no toes visible against the wet stone floor.',
+    'Her feet are shod in matte black ankle boots without exposing her toes.',
+    'Thick opaque wool socks and boots completely concealing her bare toes as she steps forward.',
+    'A quiet wooden study table free of clutter beside a rain-streaked window.',
+    'Closed-toe Mary Jane shoes with unexposed toes resting on the footrest.',
+    'Her bare toes remain completely hidden inside the thick leather boots.',
+    'Rounded leather loafers where her toes are not visible at all.',
+    'Matte ankle boots not showing any bare toes on the wooden floorboards.',
+    'She wears tall black leather lace-up boots, their rounded toes planted firmly on the wooden floor.',
+    'She wears closed-toe matte black leather ankle boots on the wooden floor.',
+    'A vertical portrait capturing her entire figure from head to toe in black leather boots.',
+  ]
+  for (const positive of badCases) {
+    const res = reviewPrompt({ positive, negative: '' }, rules.families.moss, { mode: 'gen', brief: '穿靴子的女孩，不露脚趾' })
+    assert.equal(res.valid, false, `expected leak detection for: ${positive}`)
+    assert.match(res.issues.join(' '), /反向激活|激活足趾词元/)
+  }
+
+  const cleanExterior = 'She wears matte black leather ankle boots with enclosed rounded fronts, both flat soles planted firmly on the damp stone steps.'
+  assert.equal(reviewPrompt({ positive: cleanExterior, negative: '' }, rules.families.moss, { mode: 'gen', brief: '穿靴子的女孩，不露脚趾' }).valid, true)
+
+  const quotedSign = 'A street photography shot of a brick alley where an enamel sign reads "NO BARE FEET VISIBLE" under a warm lantern.'
+  assert.equal(reviewPrompt({ positive: quotedSign, negative: '' }, rules.families.moss, { mode: 'gen', brief: '巷口标牌' }).valid, true)
+
+  assert.equal(reviewPrompt({ positive: badCases[0], negative: '' }, rules.families.moss, { mode: 'reverse' }).valid, true)
+})
+
+test('MOSS user prompt guides JSON blank-line paragraphs and nudges dense single-paragraph iterations', () => {
+  const genUser = buildUser({ brief: '图书馆里的学者', familyKind: 'NL+layout' }, 'gen')
+  assert.match(genUser, /\\n\\n/)
+  assert.match(genUser, /2–4 个职责清晰的自然段/)
+  assert.match(genUser, /不新增未要求的道具/)
+
+  const denseCurrent = ('A young archivist in a charcoal wool coat stands beside a tall oak ladder, holding an open ledger with both hands while warm lamp light falls across leather spines. ').repeat(8).trim()
+  const iterUser = buildUser({ positive: denseCurrent, feedback: '把灯光改成冷色月光', familyKind: 'NL+layout' }, 'iterate')
+  assert.match(iterUser, /【排版提醒】/)
+  assert.match(iterUser, /\\n\\n/)
+
+  const multiParaCurrent = ('Paragraph one describes the archivist in a charcoal wool coat beside the ladder. ').repeat(4).trim()
+    + '\n\n'
+    + ('Paragraph two describes the tall oak bookshelves and cold moonlight across the floor. ').repeat(4).trim()
+  const iterAlreadySplit = buildUser({ positive: multiParaCurrent, feedback: '把灯光改成冷色月光', familyKind: 'NL+layout' }, 'iterate')
+  assert.doesNotMatch(iterAlreadySplit, /【排版提醒】/)
 })

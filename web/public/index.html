@@ -62,6 +62,8 @@
   }
   textarea { resize: vertical; min-height: 68px; }
   textarea.mono, .mono { font-family: var(--mono); font-size: 12.5px; }
+  #outPos, #source, #iterPos { line-height: 1.65; padding: 10px 12px; font-size: 13px; }
+  #outPos { min-height: 140px; max-height: 440px; overflow-y: auto; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
   button.btn {
     padding: 7px 14px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px;
@@ -541,6 +543,16 @@
         <textarea id="iterPos" class="mono"></textarea>
         <label>本轮修改要求</label>
         <textarea id="feedback" placeholder="例：把光线改成逆光，加一点雾气"></textarea>
+        <label class="row" style="justify-content:flex-start;gap:8px"><input id="iterImageAssist" type="checkbox" style="width:auto"> 使用当前已选图片辅助迭代</label>
+        <div id="iterImageOptions" class="hidden">
+          <label for="iterImageRole">图片角色</label>
+          <select id="iterImageRole">
+            <option value="reference">参考反馈：优先按要求修改，图片辅助理解现状</option>
+            <option value="correct">以图片纠偏：只按图片纠正本轮相关现状</option>
+            <option value="preserve">图片为视觉基准：尽量保留图片已实现效果</option>
+          </select>
+          <div id="iterImageStatus" class="hint">图片请先在「反推」页选择；仅用于本次请求，不会保存到服务器。</div>
+        </div>
         <div class="row"><button class="btn primary" id="runIterate">迭代</button></div>
       </div>
 
@@ -1157,6 +1169,7 @@ function readFile(file) {
     state.imageName = file.name;
     $('preview').innerHTML = '<img src="' + reader.result + '">';
     $('drop').classList.remove('on');
+    $('iterImageStatus').textContent = '已选图片：' + file.name + '（仅用于本次请求，不会保存到服务器）';
   };
   reader.readAsDataURL(file);
 }
@@ -1190,14 +1203,27 @@ function renderEngineInfo(r) {
 
 function renderResult(r) {
   state.result = r;
-  $('outPos').value = r.positive || '';
+  const pos = r.positive || '';
+  const outBox = $('outPos');
+  outBox.value = pos;
+  if (outBox && outBox.style) {
+    outBox.style.height = 'auto';
+    if (typeof outBox.scrollHeight === 'number' && outBox.scrollHeight > 0) {
+      outBox.style.height = Math.min(440, Math.max(140, outBox.scrollHeight + 4)) + 'px';
+    }
+  }
 
   // 长度为估算值；具体格式和长度告警显示在 notes 中，不自动裁剪
   const len = r.length;
   const el = $('outLen');
   if (len && len.words) {
+    const trimmedPos = pos.trim();
+    const paras = trimmedPos && !trimmedPos.startsWith('{')
+      ? trimmedPos.split(/\n\s*\n/).filter(Boolean).length
+      : 0;
     el.className = 'len';
-    el.textContent = '正文 ' + len.words + ' 词 / 约 ' + len.value + ' token';
+    el.textContent = '正文 ' + len.words + ' 词 / 约 ' + len.value + ' token'
+      + (paras > 1 ? ' · ' + paras + ' 段' : '');
   } else { el.textContent = ''; el.className = 'len'; }
 
   const p = r.params || {};
@@ -1248,12 +1274,20 @@ async function run(kind) {
         ...modelOptions, hardNote, cabinetSelection: cabinetSelection(),
       });
     } else if (kind === 'iterate') {
-      r = await post('/compose', {
+      const imageAssist = $('iterImageAssist').checked;
+      const payload = {
         mode: 'iterate', family: state.family,
         positive: $('iterPos').value,
         feedback: $('feedback').value,
         ...modelOptions, hardNote,
-      });
+      };
+      if (imageAssist) {
+        if (!state.imageB64) throw new Error('请先在「反推」页选择一张图片，再启用图片辅助迭代');
+        payload.imageAssist = true;
+        payload.imageRole = $('iterImageRole').value;
+        payload.imageB64 = state.imageB64;
+      }
+      r = await post('/compose', payload);
     } else if (kind === 'reverse') {
       const payload = { family: state.family, ...modelOptions,
         organize: $('organize').checked, hardNote,
@@ -1282,6 +1316,9 @@ $('runAssemble').onclick = () => run('assemble');
 $('runNai').onclick = () => run('convert');
 $('runRefine').onclick = () => run('refine');
 $('runIterate').onclick = () => run('iterate');
+$('iterImageAssist').onchange = () => {
+  $('iterImageOptions').classList.toggle('hidden', !$('iterImageAssist').checked);
+};
 $('runReverse').onclick = () => run('reverse');
 $('copyPos').onclick = () => copy($('outPos').value);
 $('camCopy').onclick = () => copy($('camOut').textContent);

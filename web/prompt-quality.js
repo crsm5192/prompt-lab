@@ -1,8 +1,31 @@
 // Text checks guide format correction and budget rewrites; they do not score the generated image.
 import { measureLength, promptBudget } from './engine.js'
-const unquoted = (s) => String(s || '').replace(/"[^"]*"|“[^”]*”/g, '')
+const unquoted = (s) => String(s || '').replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』/g, '')
 const requestText = (task) => unquoted(['brief', 'source', 'feedback', 'note', 'hardNote', 'base'].map((k) => task[k] || '').join('\n'))
 const label = (s) => s.trim().toLowerCase().replace(/^\((.*?)(?::[\d.]+)?\)$/, '$1').replace(/_/g, ' ')
+
+const NEGATIVE_LEAK_PATTERNS = [
+  /\b(?:no|without)\s+(?:any\s+)?(?:visible|exposed|bare|extra|stray)\s+[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\b/i,
+  /\b(?:no|without)\s+(?:any\s+)?(?:[a-z][a-z-]*\s+){1,3}(?:are\s+|is\s+)?(?:visible|exposed|showing|seen|peeking(?:\s+out)?)\b/i,
+  /\bwithout\s+(?:any\s+)?(?:exposing|showing|revealing|displaying|wearing)\s+(?:her\s+|his\s+|their\s+|the\s+|any\s+)?[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\b/i,
+  /\bnot\s+(?:exposing|showing|revealing)\s+(?:any\s+|her\s+|his\s+|their\s+|the\s+)?(?:bare\s+)?[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\b/i,
+  /\b(?:free\s+of|devoid\s+of)\s+(?:any\s+)?[a-z][a-z-]*(?:\s+[a-z][a-z-]*)?\b/i,
+  /\b(?:hiding|concealing|obscuring|covering|enclosing)\s+(?:all\s+)?(?:of\s+)?(?:her\s+|his\s+|their\s+|the\s+|both\s+)?(?:bare\s+)?(?:toes?|fingertips?|toenails?|fingernails?)\b/i,
+  /\b(?:unexposed|hidden|concealed)\s+(?:toes?|fingers?|fingertips?|toenails?|fingernails?)\b/i,
+  /\b(?:bare\s+)?(?:toes?|fingertips?|toenails?|fingernails?)\s+(?:are|is|remain|stay)\s+(?:(?:completely|fully|entirely|wholly)\s+)?(?:not\s+(?:visible|exposed|showing|seen)|never\s+(?:visible|exposed|showing|seen)|unseen|hidden|concealed|covered|obscured|enclosed|out\s+of\s+sight)\b/i,
+]
+
+function findNegativeLeak(text) {
+  for (const pattern of NEGATIVE_LEAK_PATTERNS) {
+    const match = text.match(pattern)
+    if (match) return match[0].trim()
+  }
+  return null
+}
+
+function forbidsToes(reqText) {
+  return /(?:不|勿|别|莫|禁止|不要|不许|避免|无|没|未)[^\n，。；,;.!?]{0,6}(?:露|出|见|画|显示|看见|露出)?[^\n，。；,;.!?]{0,4}(?:脚趾|足趾)|\b(?:no|without|hide|avoid)\s+(?:any\s+|bare\s+|visible\s+|exposed\s+)?toes?\b/i.test(reqText)
+}
 
 function wantsTags(text) {
   return /(?:只要|仅用|只用|使用|用|输出).{0,10}(?:tag\s*串|标签串|英文标签)|\b(?:use|only|as|output)\s+(?:an?\s+|english\s+)?tags?\b/i.test(text)
@@ -28,6 +51,17 @@ export function reviewPrompt(result, family, task = {}) {
   // Iteration preserves scene facts while repacking its wording; reverse remains faithful.
   if (exceeded) {
     issues.push(`正文约 ${tokens} token，超过本次${mode === 'iterate' ? '迭代输出上限' : '简洁生成目标'} ${budget}；保留所有指定信息与本轮反馈，重新组织完整正文，合并重复描述并压缩修饰，不截断正文`)
+  }
+  if (!structured && compact && kind !== 'Nibbles') {
+    const leak = findNegativeLeak(text)
+    if (leak) {
+      issues.push(`正向提示词含否定或遮挡排除表达（"${leak}"），会反向激活被排除词元；请彻底删去该短语及被排除部位/物件名词，仅描写外层可见物的闭合状态`)
+    } else if (forbidsToes(request)) {
+      const toeHomonym = text.match(/(?:\b(?:from|head|to|rounded|pointed|square|closed|open)\s+){0,3}\b[a-z-]*toes?\b/i)
+      if (toeHomonym) {
+        issues.push(`用户要求不露出足趾，但正向提示词仍含会激活足趾词元的英文表达（"${toeHomonym[0].trim()}"，鞋头同形词与 head-to-toe 习语同样会激活足趾词元）；请彻底改用 rounded fronts / enclosed uppers / flat soles（闭合鞋面）或 full-length / from head to foot（全身取景）等零 toe 词根写法`)
+      }
+    }
   }
   if (!['tag+NL', 'NL+layout'].includes(kind) && mode !== 'iterate') return reviewed()
   const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim().toLowerCase()).filter((s) => s.length > 20)

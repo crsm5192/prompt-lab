@@ -131,6 +131,66 @@ test('settings choose the workbench UA for previews, probing and subsequent mode
   } finally { await f.close() }
 })
 
+test('image-assisted iteration sends the image to VLM with role guidance and keeps it out of logs', async () => {
+  const f = await fixture()
+  const imageB64 = 'iVBORw0KGgo-test-image-marker'
+  try {
+    await f.api('/api/vlm/settings', { useTextService: true, defaultModel: 'test-model', reasoningEffort: 'low' })
+    f.state.replies.push({ positive: good })
+    const result = await f.api('/api/compose', { mode: 'iterate', family: 'anima', positive: good,
+      feedback: 'Make the light cooler.', imageAssist: true, imageRole: 'correct', imageB64 })
+    assert.equal(result.status, 200)
+    const request = f.state.requests.at(-1)
+    assert.deepEqual(request.messages.at(-1).content[1], {
+      type: 'image_url', image_url: { url: 'data:image/png;base64,' + imageB64 },
+    })
+    assert.match(request.messages.at(-1).content[0].text, /以图片纠偏/)
+    assert.match(request.messages.at(-1).content[0].text, /本轮修改要求 > 图片实际可见内容 > 当前提示词/)
+    assert.equal(request.model, 'test-model')
+    assert.equal(request.reasoning_effort, 'low')
+    const { readdirSync } = await import('node:fs')
+    const logs = readdirSync(f.logDir).map(name => readFileSync(join(f.logDir, name), 'utf8')).join('\n')
+    assert.doesNotMatch(logs, /iVBORw0KGgo-test-image-marker/)
+  } finally { await f.close() }
+})
+
+test('image-assisted iteration validates role, image presence, size and mode before calling a model', async () => {
+  const f = await fixture()
+  try {
+    const base = { mode: 'iterate', family: 'anima', positive: good, feedback: 'Cooler light.', imageAssist: true, imageB64: 'a' }
+    for (const payload of [
+      { ...base, imageRole: 'unknown' },
+      { ...base, imageB64: '' },
+      { ...base, imageB64: 'a'.repeat(12 * 1024 * 1024 + 1) },
+      { ...base, mode: 'gen', brief: 'A cup.' },
+    ]) assert.equal((await f.api('/api/compose', payload)).status, 400)
+    assert.equal(f.state.chatCalls, 0)
+  } finally { await f.close() }
+})
+
+test('image-assisted iteration reports a vision refusal without falling back to text', async () => {
+  const f = await fixture()
+  try {
+    f.state.replies.push("I'm unable to view images.")
+    const result = await f.api('/api/compose', { mode: 'iterate', family: 'anima', positive: good,
+      feedback: 'Make the light cooler.', imageAssist: true, imageRole: 'reference', imageB64: 'iVBORw0KGgo-test' })
+    assert.equal(result.status, 502)
+    assert.match(result.body.error, /视觉模型没有给出可用修改/)
+    assert.equal(f.state.chatCalls, 1)
+  } finally { await f.close() }
+})
+
+test('image-assisted iteration does not reject a valid prompt mentioning fully clothed', async () => {
+  const f = await fixture()
+  try {
+    f.state.replies.push({ positive: '1girl, solo, fully clothed, white shirt,\nThe woman stands by the window. Soft daylight illuminates the quiet room.' })
+    const result = await f.api('/api/compose', { mode: 'iterate', family: 'anima', positive: good,
+      feedback: 'Keep the clothing unchanged.', imageAssist: true, imageRole: 'preserve', imageB64: 'iVBORw0KGgo-test' })
+    assert.equal(result.status, 200)
+    assert.match(result.body.positive, /fully clothed/)
+  } finally { await f.close() }
+})
+
 test('VLM settings route image requests independently and keep text fallback on the text service', async () => {
   const f = await fixture()
   const seen = []

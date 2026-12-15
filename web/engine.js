@@ -150,12 +150,12 @@ export function stripForbidden(text, wording) {
   let s = asString(text)
   if (!s) return ''
   // artist:xxx / @xxx / @[a|b] —— 只删「前缀式」写法
-  s = s.replace(/(^|[,\s])artist:\s*[^,]+/gi, '$1')
+  s = s.replace(/(^|[,\s])artist:\s*[^,\n]+/gi, '$1')
   s = s.replace(/(^|[,\s])@\[[^\]]*\]/g, '$1')
   s = s.replace(/(^|[,\s])@[A-Za-z0-9_\-]+/g, '$1')
   // BREAK / // 注释
   s = s.replace(/\bBREAK\b/g, '')
-  s = s.replace(/\s*\/\/[^\n]*/g, '')
+  s = s.replace(/[ \t]*\/\/[^\n]*/g, '')
   // 禁用直白解剖词 -> 体系标准词
   const w = wording || {}
   const rep = w.replacements || {}
@@ -164,7 +164,13 @@ export function stripForbidden(text, wording) {
     const re = new RegExp(`(^|[,\\s])${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([,\\s]|$)`, 'gi')
     s = s.replace(re, `$1${to}$2`)
   }
-  return s.replace(/\s{2,}/g, ' ').replace(/,\s*,/g, ',').trim()
+  return s
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]*\n[ \t]*/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/,[ \t]*,/g, ',')
+    .trim()
 }
 
 /**
@@ -194,19 +200,24 @@ export function stripQualityAndSafety(text) {
     try { JSON.parse(t); return s } catch { /* 继续 */ }
   }
 
-  const parts = s.split(',')
-  const kept = parts.filter((p) => {
-    const low = p.trim().toLowerCase().replace(/^\d+\s*$/, '')
-    if (!low) return true
-    // 去掉带权重的写法：(masterpiece:1.2)
-    const bare = low.replace(/^\(+/, '').replace(/\)+$/, '').replace(/:\s*[\d.]+$/, '').trim()
-    if (QUALITY_WORDS.includes(bare)) return false
-    if (SAFETY_WORDS.includes(bare)) return false
-    // score_9 / score_8_up / score_7_up 这类 Pony 系质量分
-    if (/^score_\d+(?:_\w+)?$/.test(bare)) return false
-    return true
+  const cleanedLines = s.split('\n').map((line) => {
+    if (!line.trim()) return ''
+    const parts = line.split(',')
+    const kept = parts.filter((p) => {
+      const low = p.trim().toLowerCase().replace(/^\d+\s*$/, '')
+      if (!low) return true
+      // 去掉带权重的写法：(masterpiece:1.2)
+      const bare = low.replace(/^\(+/, '').replace(/\)+$/, '').replace(/:\s*[\d.]+$/, '').trim()
+      if (QUALITY_WORDS.includes(bare)) return false
+      if (SAFETY_WORDS.includes(bare)) return false
+      // score_9 / score_8_up / score_7_up 这类 Pony 系质量分
+      if (/^score_\d+(?:_\w+)?$/.test(bare)) return false
+      return true
+    })
+    if (kept.length === parts.length) return line
+    return kept.join(',').replace(/,[ \t]*,/g, ',').replace(/^[ \t]*,[ \t]*|,[ \t]*$/g, '').trim()
   })
-  return kept.join(',').replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '').trim()
+  return cleanedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 /** 泛称清理：具体化标签在场时删掉同维度泛称。 */
@@ -228,9 +239,11 @@ export function dropRedundantGeneric(text) {
   for (const { generic, concrete } of GENERIC_WITH_CONCRETE) {
     if (!low.includes(generic)) continue
     if (!concrete.some((c) => low.includes(c))) continue
-    const parts = s.split(',')
-    const kept = parts.filter((p) => p.trim().toLowerCase() !== generic)
-    if (kept.length !== parts.length) s = kept.join(',')
+    s = s.split('\n').map((line) => {
+      const parts = line.split(',')
+      const kept = parts.filter((p) => p.trim().toLowerCase() !== generic)
+      return kept.length !== parts.length ? kept.join(',') : line
+    }).join('\n')
   }
   return s
 }
@@ -599,7 +612,7 @@ export function buildSystem(family, mode, rules, extraNote) {
     + '"characterTag": "...", "copyrightTag": "..."}。'
     + '不要输出 markdown、设计文档、HTML/SVG 代码、ASCII 示意图或任何解释文字；'
     + '提示词正文只写入 positive。所有模型和任务都只编写正向提示词，禁止在任何字段附加负面词或压制词列表。'
-    + '把可转写的排除要求写成目标画面中可见的状态、数量或相互关系，保留画内引用文字原样。',
+    + '把可转写的排除要求写成目标画面中可见的外层闭合状态、数量或相互关系；纯排除对象或被不透明层完全遮挡的下层细分部位在 positive 中直接静默省略其英文名词（严禁写 no/without/unexposed/hidden 加被排除名词），必要时在 notes 简短说明；保留画内引用文字原样。',
     '',
     '该模型族的硬性规则（必须严格遵守）：',
   ]
@@ -736,11 +749,15 @@ export function buildUser(args, mode) {
     const famKind = asString(args.familyKind)
     const hasProse = /[a-z][^.!?\n]{30,}\./.test(cur)
     const hasBreak = cur.includes('\n')
+    const hasParagraphs = /\n\s*\n/.test(cur)
+    const isStructured = famKind === 'NL+layout' && cur.trim().startsWith('{')
     if (famKind === 'tag+NL' && !hasProse) {
       parts.push('【上一版形态不合规】上面这一版只有标签，缺少本族要求的自然语言段。'
         + '本轮输出必须补齐：标签段之后用 2-3 句完整英文自然语言，写外观细节、动作与画风环境光影。')
     } else if (famKind === 'tag+NL' && !hasBreak) {
       parts.push('【排版提醒】上一版是单行密集文本。本族要求用真换行分段：标签段一行、自然语言段各占一行。')
+    } else if (famKind === 'NL+layout' && !isStructured && hasProse && !hasParagraphs && (measureLength(cur, { kind: famKind })?.value || 0) >= 200) {
+      parts.push('【排版提醒】上一版是单段密集英文长文。本轮在保留原有设定与按反馈修改的同时，请在 JSON 的 positive 字符串内写入 \\n\\n（空行）按视觉职责重组为 2–4 个清晰自然段，不加段标题或序号，不新增未要求的物件。')
     }
     parts.push(`本轮修改要求：\n${asString(args.feedback).trim()}`)
     const budget = promptBudget({ kind: famKind }, mode, cur)
@@ -758,7 +775,7 @@ export function buildUser(args, mode) {
   } else if (args.familyKind === 'NL') {
     parts.push('【positive 形态验收】使用完整英文画面描述句子，不用标签列表；notes 可以中文。')
   } else if (args.familyKind === 'NL+layout') {
-    parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；简单场景写一个自然段，复杂场景或用户要求展开时写 3–5 个自然段，段间用空行（真换行）分隔。notes 可以中文。')
+    parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；按实际信息量分 2–4 个职责清晰的自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），在 JSON 的 positive 字符串内直接写入 \\n\\n（空行）分隔自然段，禁止加段标题、序号或列表符；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
     parts.push(layoutInstruction())
   }
   // 网关背后的模型可能无视系统提示里的输出格式（实测 GLM 会改写成设计文档，

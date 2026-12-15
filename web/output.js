@@ -14,6 +14,13 @@ export function validateTask(payload, reverse = false) {
   if (payload.vlmReasoningEffort !== undefined) validateReasoningEffort(payload.vlmReasoningEffort)
   const mode = reverse ? 'reverse' : (payload.mode || 'gen')
   if (!['gen', 'refine', 'iterate', 'reverse'].includes(mode)) throw inputError('未知任务模式')
+  if (payload.imageAssist !== undefined && typeof payload.imageAssist !== 'boolean') throw inputError('imageAssist 必须是布尔值')
+  if (payload.imageAssist) {
+    if (mode !== 'iterate') throw inputError('图片辅助仅适用于迭代')
+    if (!['reference', 'correct', 'preserve'].includes(payload.imageRole || 'reference')) throw inputError('未知图片角色')
+    if (typeof payload.imageB64 !== 'string' || !payload.imageB64.trim()) throw inputError('启用图片辅助时请先在反推页选择图片')
+    if (payload.imageB64.length > 12 * 1024 * 1024) throw inputError('图片过大，请压缩至约 9 MB 以内后重试')
+  }
   if (payload.composition !== undefined && !isCompositionMode(payload.composition)) throw inputError('未知构图偏好')
   const required = mode === 'gen' ? ['brief'] : mode === 'refine' ? ['source']
     : mode === 'iterate' ? ['positive', 'feedback'] : []

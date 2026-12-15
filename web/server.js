@@ -191,19 +191,60 @@ async function doComposeOnce(payload, signal, blend = []) {
   const sys = buildSystem(f, mode, rules, asString(payload.hardNote).trim())
   // familyKind 让 buildUser 能判断「上一版形态是否合规」（如 tag+NL 族缺自然语言段）
   let usr = buildUser({ ...payload, familyKind: asString(f.kind) }, mode)
+  let image
+  let client = llm
+  let chatOptions = {
+    model: payload.model,
+    reasoningEffort: payload.reasoningEffort,
+    temperature: config.llm.temperature?.[mode] ?? 0.6,
+    signal,
+  }
+  if (mode === 'iterate' && payload.imageAssist) {
+    if (config.vlm?.enabled === false) throw inputError('图片辅助迭代未启用 VLM，请到设置页启用图像模型')
+    const imageRoles = {
+      reference: '图片角色：参考反馈。优先级为本轮修改要求 > 当前提示词 > 图片观察。图片仅用于理解现状和本轮要求相关细节；不因图片中偶然出现的内容改写提示词。',
+      correct: '图片角色：以图片纠偏。优先级为本轮修改要求 > 图片实际可见内容 > 当前提示词。只纠正本轮要求涉及、且图片能明确判断的现状；其他提示词设定保持不变。',
+      preserve: '图片角色：以图片为最终视觉基准。优先级为本轮修改要求 > 图片实际可见内容 > 当前提示词。尽量保持图片中已实现的视觉状态，只按本轮要求修改；不要推断不可见细节。',
+    }
+    const active = resolveVlmSettings()
+    const model = asString(payload.vlmModel) || active.defaultModel
+    if (!model) throw inputError('图片辅助迭代未配置 VLM 模型，请先到设置页配置图像模型')
+    usr += `\n【图片辅助迭代规则】\n${imageRoles[payload.imageRole || 'reference']}\n`
+      + '图片不是重新反推整张图的任务。只观察与反馈相关的区域，不做全量 caption；未经反馈要求，不新增偶然物件、背景细节或图片文字；保留其余主体、画风、构图、触发词、引用文字及 Layout 结构。图片无法确认的细节不要猜。'
+    image = await loadImageForVlm({ imageB64: payload.imageB64 })
+    client = vlm
+    chatOptions = {
+      model,
+      reasoningEffort: payload.vlmReasoningEffort ?? active.reasoningEffort,
+      temperature: config.llm.temperature?.[mode] ?? 0.6,
+      signal,
+    }
+  }
   if (blend.length) {
     usr += '\n【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n'
       + JSON.stringify(blend)
   }
 
-  const r = await llm.chat({
+  const r = await client.chat({
     system: sys,
     user: usr,
-    model: payload.model,
-    reasoningEffort: payload.reasoningEffort,
-    temperature: config.llm.temperature?.[mode] ?? 0.6,
-    signal,
+    ...(image ? { image } : {}),
+    ...chatOptions,
   })
+
+  // 带图迭代必须真的看图：视觉模型没给出可用修订（多半是拒答/回避）时明确报错，
+  // 不能把拒答话术当成修订后的提示词交给用户。
+  // 只在「没有可用 JSON 信封」时判定拒答：正常信封里的正文（例如 fully clothed）
+  // 交给既有格式与质量校验，避免把合规修订误判成拒答。
+  if (image) {
+    const envelope = extractJson(r.text)
+    if (!envelope || !fieldText(envelope.positive).trim()) {
+      const refusal = detectRefusal(r.text, { minChars: 1, minTags: 1 })
+      if (refusal.refused) {
+        throw Object.assign(new Error(`图片辅助迭代的视觉模型没有给出可用修改（${refusal.reason}）。请更换图片，或关闭图片辅助后重试。`), { status: 502 })
+      }
+    }
+  }
 
   const parsed = extractJson(r.text)
   const meta = {

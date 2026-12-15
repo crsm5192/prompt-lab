@@ -214,6 +214,37 @@ test('image reverse uses saved VLM configuration while text options remain avail
   assert.equal(Object.hasOwn(requests[0].body, 'vlmReasoningEffort'), false)
 })
 
+test('iteration optionally reuses the selected image and submits the chosen image role', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  $('reasoningEffort').querySelector('option[value="auto"]').selected = true
+  $('iterImageAssist').checked = true
+  $('iterImageRole').querySelector('option[value="preserve"]').selected = true
+  const requests = []
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'selected-image' },
+    busy() {}, renderResult() {}, setStatus() {}, escapeHtml: s => s, cabinetSelection: () => [],
+    post: async (path, body) => { requests.push({ path, body }); return { ok: true, positive: 'revised' } } })
+  const code = segment('async function run(', "$('runGen').onclick")
+  await vm.runInContext(code + '\nrun("iterate")', context)
+  assert.equal(requests[0].path, '/compose')
+  assert.equal(requests[0].body.imageAssist, true)
+  assert.equal(requests[0].body.imageRole, 'preserve')
+  assert.equal(requests[0].body.imageB64, 'selected-image')
+})
+
+test('image-assisted iteration refuses to run without a selected image', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  $('iterImageAssist').checked = true
+  let requests = 0
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: null },
+    busy() {}, renderResult() {}, setStatus() {}, escapeHtml: s => s, cabinetSelection: () => [],
+    post: async () => { requests++; return { ok: true } } })
+  await vm.runInContext(segment('async function run(', "$('runGen').onclick") + '\nrun("iterate")', context)
+  assert.equal(requests, 0)
+  assert.match($('outNotes').textContent, /请先在「反推」页选择一张图片/)
+})
+
 test('generation displays a pending indicator and restores the button on success and failure', async () => {
   const { document } = parseHTML(source)
   const $ = id => document.getElementById(id)
@@ -348,4 +379,28 @@ test('every functional panel toggles independently and keeps its original conten
   assert.equal(generate.getAttribute('aria-expanded'), 'true')
   vm.runInContext('setTab("refine", true);', context)
   assert.equal(refine.getAttribute('aria-expanded'), 'true')
+})
+
+test('result length bar reports paragraph count for multi-paragraph prose and omits it for single block or Layout JSON', () => {
+  const { document } = parseHTML('<html><body><textarea id="outPos"></textarea><div id="outLen"></div><div id="outKv"></div><div id="outNotes"></div></body></html>')
+  const code = segment('function renderResult(', '// ── 动作')
+  const $ = (id) => document.getElementById(id)
+
+  vm.runInNewContext(helpers + code + '\nrenderResult(result);', {
+    document, $, state: {},
+    result: { positive: 'Para one.\n\nPara two.\n\nPara three.', length: { words: 6, value: 9 }, notes: [] },
+  })
+  assert.equal($('outLen').textContent, '正文 6 词 / 约 9 token · 3 段')
+
+  vm.runInNewContext(helpers + code + '\nrenderResult(result);', {
+    document, $, state: {},
+    result: { positive: 'Single paragraph only.', length: { words: 3, value: 5 }, notes: [] },
+  })
+  assert.equal($('outLen').textContent, '正文 3 词 / 约 5 token')
+
+  vm.runInNewContext(helpers + code + '\nrenderResult(result);', {
+    document, $, state: {},
+    result: { positive: '{\n\n"summary":{"caption":"Layout"}}', length: { words: 3, value: 5 }, notes: [] },
+  })
+  assert.equal($('outLen').textContent, '正文 3 词 / 约 5 token')
 })
