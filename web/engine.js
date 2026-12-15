@@ -307,7 +307,7 @@ export function promptBudget(family, mode = 'gen', positive = '') {
   const kind = lengthKind(family)
   if (mode === 'reverse' || (kind === 'NL+layout' && asString(positive).trim().startsWith('{'))) return null
   if (mode !== 'iterate' && !['tag+NL', 'NL+layout'].includes(kind)) return null
-  return kind === 'NL+layout' ? 360 : (LEN_LIMITS[kind]?.target ?? null)
+  return LEN_LIMITS[kind]?.target ?? null
 }
 
 export function measureLength(text, family, rules) {
@@ -758,6 +758,7 @@ export function buildUser(args, mode) {
   } else if (args.familyKind === 'NL') {
     parts.push('【positive 形态验收】使用完整英文画面描述句子，不用标签列表；notes 可以中文。')
   } else if (args.familyKind === 'NL+layout') {
+    parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；简单场景写一个自然段，复杂场景或用户要求展开时写 3–5 个自然段，段间用空行（真换行）分隔。notes 可以中文。')
     parts.push(layoutInstruction())
   }
   // 网关背后的模型可能无视系统提示里的输出格式（实测 GLM 会改写成设计文档，

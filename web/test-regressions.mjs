@@ -328,8 +328,9 @@ test('conciseness repacks iteration wording without mutating source text or fait
 })
 
 test('iteration budgets cover text families and leave structured Layout data intact', () => {
-  for (const [id, limit] of [['anima', 300], ['moss', 360], ['krea2', 440], ['generic', 75]]) {
-    const result = reviewPrompt({ positive: 'blue '.repeat(320), negative: '' }, rules.families[id], { mode: 'iterate', feedback: 'Keep the scene.' })
+  for (const [id, limit] of [['anima', 300], ['moss', 1200], ['krea2', 440], ['generic', 75]]) {
+    const draft = 'blue '.repeat(Math.ceil((limit / 1.45) * 1.3))
+    const result = reviewPrompt({ positive: draft, negative: '' }, rules.families[id], { mode: 'iterate', feedback: 'Keep the scene.' })
     assert.deepEqual(result.budget, { maxTokens: limit, exceeded: true, enforced: true })
   }
   const layout = { positive: JSON.stringify({ summary: { caption: 'blue '.repeat(400) }, items: [{ caption: 'A cup.', bbox: [0,0,512,512] }] }), negative: '' }
