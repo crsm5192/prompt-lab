@@ -214,14 +214,14 @@ test('image reverse uses saved VLM configuration while text options remain avail
   assert.equal(Object.hasOwn(requests[0].body, 'vlmReasoningEffort'), false)
 })
 
-test('iteration optionally reuses the selected image and submits the chosen image role', async () => {
+test('image-assisted iteration uses its own selected image and submits the chosen image role', async () => {
   const { document } = parseHTML(source)
   const $ = id => document.getElementById(id)
   $('reasoningEffort').querySelector('option[value="auto"]').selected = true
   $('iterImageAssist').checked = true
   $('iterImageRole').querySelector('option[value="preserve"]').selected = true
   const requests = []
-  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'selected-image' },
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'reverse-image', iterImageB64: 'iteration-image' },
     busy() {}, renderResult() {}, setStatus() {}, escapeHtml: s => s, cabinetSelection: () => [],
     post: async (path, body) => { requests.push({ path, body }); return { ok: true, positive: 'revised' } } })
   const code = segment('async function run(', "$('runGen').onclick")
@@ -229,7 +229,7 @@ test('iteration optionally reuses the selected image and submits the chosen imag
   assert.equal(requests[0].path, '/compose')
   assert.equal(requests[0].body.imageAssist, true)
   assert.equal(requests[0].body.imageRole, 'preserve')
-  assert.equal(requests[0].body.imageB64, 'selected-image')
+  assert.equal(requests[0].body.imageB64, 'iteration-image')
 })
 
 test('image-assisted iteration refuses to run without a selected image', async () => {
@@ -237,12 +237,151 @@ test('image-assisted iteration refuses to run without a selected image', async (
   const $ = id => document.getElementById(id)
   $('iterImageAssist').checked = true
   let requests = 0
-  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: null },
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'reverse-image', iterImageB64: null },
     busy() {}, renderResult() {}, setStatus() {}, escapeHtml: s => s, cabinetSelection: () => [],
     post: async () => { requests++; return { ok: true } } })
   await vm.runInContext(segment('async function run(', "$('runGen').onclick") + '\nrun("iterate")', context)
   assert.equal(requests, 0)
-  assert.match($('outNotes').textContent, /请先在「反推」页选择一张图片/)
+  assert.match($('outNotes').textContent, /请先在迭代页选择本轮图片/)
+})
+
+test('reverse and iteration submit their own isolated image and telemetry', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  $('iterImageAssist').checked = true
+  const reverseMeta = { imageBytes: 1234, imageWidth: 1536, imageHeight: 768, imageResized: true, originalWidth: 4000, originalHeight: 2000 }
+  const iterationMeta = { imageBytes: 567, imageWidth: 800, imageHeight: 600, imageResized: false, originalWidth: 800, originalHeight: 600 }
+  const requests = []
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'reverse-image', imageMeta: reverseMeta,
+    iterImageB64: 'iteration-image', iterImageMeta: iterationMeta },
+    busy() {}, renderResult() {}, renderEngineInfo() {}, setStatus() {}, escapeHtml: s => s, cabinetSelection: () => [],
+    post: async (path, body) => { requests.push({ path, body }); return { ok: true, positive: 'revised' } } })
+  const code = segment('async function run(', "$('runGen').onclick")
+  await vm.runInContext(code + '\nrun("iterate")', context)
+  await vm.runInContext(code + '\nrun("reverse")', context)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].body.imageB64, 'iteration-image')
+  assert.deepEqual(requests[0].body.imageMeta, iterationMeta)
+  assert.deepEqual(requests[1].body.imageMeta, reverseMeta)
+  assert.equal(requests[1].body.imageB64, 'reverse-image')
+})
+
+test('VLM timeout field is submitted, persisted and reloaded with the rest of the settings', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  for (const select of document.querySelectorAll('select')) {
+    Object.defineProperty(select, 'value', {
+      get() { return this.querySelector('option[selected]')?.value ?? this.querySelector('option')?.value ?? '' },
+      set(value) {
+        for (const option of this.querySelectorAll('option')) {
+          if (option.value === value) option.setAttribute('selected', '')
+          else option.removeAttribute('selected')
+        }
+      },
+    })
+  }
+  const requests = []
+  let saved = { useTextService: true, baseURL: '', defaultModel: '', reasoningEffort: 'auto', tlsMode: 'verify',
+    timeoutSeconds: 120, hasApiKey: false, models: [] }
+  const context = vm.createContext({ document, $, setTab() {}, api: async () => saved,
+    post: async (path, body) => {
+      requests.push({ path, body: structuredClone(body) })
+      if (path === '/vlm/models') return { ok: true, models: [{ id: 'vision-a' }] }
+      saved = { ...saved, ...body }
+      delete saved.apiKey
+      return { ok: true, settings: saved, probe: { ok: true } }
+    } })
+  vm.runInContext(segment('// ── VLM 独立配置', '// ── 启动'), context)
+  await vm.runInContext('loadVlmSettings()', context)
+  assert.equal(Number($('setVlmTimeout').value), 120)
+  $('setVlmTimeout').value = 300
+  await $('saveVlmSettings').onclick()
+  assert.equal(requests.at(-1).path, '/vlm/settings', $('vlmSettingsOut').textContent)
+  assert.equal(requests.at(-1).body.timeoutSeconds, 300)
+  assert.equal(Number($('setVlmTimeout').value), 300)
+  $('setVlmTimeout').value = 45
+  await $('fetchVlmModels').onclick()
+  assert.equal(requests.at(-1).body.timeoutSeconds, 45)
+  await vm.runInContext('loadVlmSettings()', context)
+  assert.equal(Number($('setVlmTimeout').value), 300)
+})
+
+test('selected images are scaled to a 1536px long edge and report their telemetry', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  const original = 'data:image/jpeg;base64,ORIGINAL'
+  const scaled = 'data:image/jpeg;base64,SCALED'
+  const drawn = []
+  const canvases = []
+  const realCreate = document.createElement.bind(document)
+  document.createElement = (tag) => {
+    if (tag !== 'canvas') return realCreate(tag)
+    const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: (...args) => drawn.push(args) }), toDataURL: () => scaled }
+    canvases.push(canvas)
+    return canvas
+  }
+  const load = (width, height, { fails = false } = {}) => {
+    const state = { imageB64: null, imageName: '', imageMeta: null, iterImageB64: null, iterImageName: '', iterImageMeta: null }
+    const context = vm.createContext({ document, $, state,
+      Image: class { set src(value) { this._src = value; setTimeout(() => fails ? this.onerror() : this.onload(), 0) }
+        get naturalWidth() { return width } get naturalHeight() { return height } },
+      FileReader: class { readAsDataURL() { this.result = original; this.onload() } },
+      setTimeout })
+    vm.runInContext(segment('function readFile(', "$('drop').onclick"), context)
+    vm.runInContext('readFile({ type: "image/jpeg", name: "scene.jpg" })', context)
+    return new Promise((resolve) => setTimeout(resolve, 5)).then(() => state)
+  }
+
+  const large = await load(4000, 2000)
+  assert.equal(canvases.length, 1)
+  assert.deepEqual([canvases[0].width, canvases[0].height], [1536, 768])
+  assert.equal(drawn.length, 1)
+  assert.deepEqual({ ...large.imageMeta }, { imageBytes: Math.floor('SCALED'.length * 3 / 4), imageWidth: 1536, imageHeight: 768, imageResized: true,
+    originalWidth: 4000, originalHeight: 2000 })
+  assert.equal(large.imageB64, 'SCALED')
+  assert.equal(large.imageName, 'scene.jpg')
+  assert.equal($('preview').firstElementChild.getAttribute('src'), scaled)
+  assert.match($('imageStatus').textContent, /已缩放 4000×2000 → 1536×768/)
+
+  const small = await load(800, 600)
+  assert.equal(canvases.length, 1)
+  assert.deepEqual({ ...small.imageMeta }, { imageBytes: Math.floor('ORIGINAL'.length * 3 / 4), imageWidth: 800, imageHeight: 600, imageResized: false,
+    originalWidth: 800, originalHeight: 600 })
+  assert.equal(small.imageB64, 'ORIGINAL')
+  assert.match($('imageStatus').textContent, /800×600/)
+
+  const broken = await load(0, 0, { fails: true })
+  assert.equal(canvases.length, 1)
+  assert.equal(broken.imageMeta, null)
+  assert.equal(broken.imageB64, 'ORIGINAL')
+  assert.match($('imageStatus').textContent, /无法读取尺寸，未缩放/)
+})
+
+test('iteration image upload uses a separate state, preview and resize pipeline', async () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  const original = 'data:image/jpeg;base64,ORIGINAL'
+  const scaled = 'data:image/jpeg;base64,SCALED'
+  const canvas = { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: () => scaled }
+  const create = document.createElement.bind(document)
+  document.createElement = tag => tag === 'canvas' ? canvas : create(tag)
+  const state = { imageB64: 'reverse-image', imageName: 'reverse.png', imageMeta: { imageWidth: 1000 }, iterImageB64: null, iterImageName: '', iterImageMeta: null }
+  const context = vm.createContext({ document, $, state,
+    Image: class { set src(value) { this._src = value; setTimeout(() => this.onload(), 0) }
+      get naturalWidth() { return 3000 } get naturalHeight() { return 2000 } },
+    FileReader: class { readAsDataURL() { this.result = original; this.onload() } }, setTimeout })
+  vm.runInContext(segment('function readFile(', "$('drop').onclick"), context)
+  vm.runInContext("readFile({ type: 'image/jpeg', name: 'iteration.jpg' }, 'iterate')", context)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(canvas.width, 1536)
+  assert.equal(canvas.height, 1024)
+  assert.equal(state.imageB64, 'reverse-image')
+  assert.deepEqual(state.imageMeta, { imageWidth: 1000 })
+  assert.equal(state.iterImageB64, 'SCALED')
+  assert.equal(state.iterImageName, 'iteration.jpg')
+  assert.equal(state.iterImageMeta.originalWidth, 3000)
+  assert.equal($('iterPreview').firstElementChild.getAttribute('src'), scaled)
+  assert.match($('iterImageStatus').textContent, /本轮图片：iteration.jpg.*3000×2000 → 1536×1024/)
 })
 
 test('generation displays a pending indicator and restores the button on success and failure', async () => {

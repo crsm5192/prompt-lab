@@ -503,6 +503,7 @@
           <input type="file" id="file" accept="image/*" class="hidden">
           <div id="preview"></div>
         </div>
+        <div id="imageStatus" class="hint">反推图片独立选择；与迭代页图片分开。</div>
         <label>或者（NAS 上的路径）</label>
         <input id="imgPath" placeholder="/images/xxx.jpg 或留空用上面的图">
         <label>反推引擎</label>
@@ -543,15 +544,21 @@
         <textarea id="iterPos" class="mono"></textarea>
         <label>本轮修改要求</label>
         <textarea id="feedback" placeholder="例：把光线改成逆光，加一点雾气"></textarea>
-        <label class="row" style="justify-content:flex-start;gap:8px"><input id="iterImageAssist" type="checkbox" style="width:auto"> 使用当前已选图片辅助迭代</label>
+        <label class="row" style="justify-content:flex-start;gap:8px"><input id="iterImageAssist" type="checkbox" style="width:auto"> 使用迭代页图片辅助迭代</label>
         <div id="iterImageOptions" class="hidden">
+          <label>本轮迭代图片（与反推页分开）</label>
+          <div class="drop" id="iterDrop">
+            点击选择 / 拖入 / 粘贴本轮图片
+            <input type="file" id="iterFile" accept="image/*" class="hidden">
+            <div id="iterPreview"></div>
+          </div>
           <label for="iterImageRole">图片角色</label>
           <select id="iterImageRole">
             <option value="reference">参考反馈：优先按要求修改，图片辅助理解现状</option>
             <option value="correct">以图片纠偏：只按图片纠正本轮相关现状</option>
             <option value="preserve">图片为视觉基准：尽量保留图片已实现效果</option>
           </select>
-          <div id="iterImageStatus" class="hint">图片请先在「反推」页选择；仅用于本次请求，不会保存到服务器。</div>
+          <div id="iterImageStatus" class="hint">请在此处选择本轮要参考的图片；不会复用反推页图片，也不会保存到服务器。</div>
         </div>
         <div class="row"><button class="btn primary" id="runIterate">迭代</button></div>
       </div>
@@ -687,6 +694,9 @@
           <option value="medium">中</option>
           <option value="high">高</option>
         </select>
+        <label for="setVlmTimeout">VLM 请求超时（秒）</label>
+        <input id="setVlmTimeout" type="number" min="30" max="600" step="1" value="120">
+        <div class="hint">范围 30–600 秒。上传图片会在浏览器按长边 1536px 等比缩放；NAS 路径图片保持原尺寸。</div>
         <label for="setVlmTls">证书校验</label>
         <select id="setVlmTls">
           <option value="verify">严格校验（推荐）</option>
@@ -745,6 +755,10 @@ const state = {
   camCfg: null,
   imageB64: null,
   imageName: '',
+  imageMeta: null,
+  iterImageB64: null,
+  iterImageName: '',
+  iterImageMeta: null,
   result: null,
   cabinetIds: [],
   cabinetModes: new Map(),
@@ -1161,29 +1175,75 @@ async function refreshCam() {
 }
 
 // ── 图片 ───────────────────────────────────────────────────────────────────
-function readFile(file) {
+function readFile(file, target = 'reverse') {
   if (!file || !file.type.startsWith('image/')) return;
+  const previewId = target === 'iterate' ? 'iterPreview' : 'preview';
+  const dropId = target === 'iterate' ? 'iterDrop' : 'drop';
+  const b64Key = target === 'iterate' ? 'iterImageB64' : 'imageB64';
+  const nameKey = target === 'iterate' ? 'iterImageName' : 'imageName';
+  const metaKey = target === 'iterate' ? 'iterImageMeta' : 'imageMeta';
+  const status = target === 'iterate' ? $('iterImageStatus') : $('imageStatus');
   const reader = new FileReader();
   reader.onload = () => {
-    state.imageB64 = String(reader.result).split(',')[1];
-    state.imageName = file.name;
-    $('preview').innerHTML = '<img src="' + reader.result + '">';
-    $('drop').classList.remove('on');
-    $('iterImageStatus').textContent = '已选图片：' + file.name + '（仅用于本次请求，不会保存到服务器）';
+    const original = String(reader.result);
+    const image = new Image();
+    image.onload = () => {
+      const originalWidth = image.naturalWidth || image.width;
+      const originalHeight = image.naturalHeight || image.height;
+      const maxEdge = 1536;
+      const scale = Math.min(1, maxEdge / Math.max(originalWidth, originalHeight));
+      let dataUrl = original;
+      let width = originalWidth, height = originalHeight;
+      if (scale < 1) {
+        const canvas = document.createElement('canvas');
+        width = Math.max(1, Math.round(originalWidth * scale));
+        height = Math.max(1, Math.round(originalHeight * scale));
+        canvas.width = width; canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(image, 0, 0, width, height);
+          try { dataUrl = canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.9) }
+          catch { width = originalWidth; height = originalHeight }
+        } else { width = originalWidth; height = originalHeight }
+      }
+      state[b64Key] = dataUrl.split(',')[1];
+      state[nameKey] = file.name;
+      state[metaKey] = { imageBytes: Math.floor(state[b64Key].length * 3 / 4), imageWidth: width, imageHeight: height,
+        imageResized: width !== originalWidth || height !== originalHeight, originalWidth, originalHeight };
+      $(previewId).replaceChildren(Object.assign(document.createElement('img'), { src: dataUrl }));
+      $(dropId).classList.remove('on');
+      const scaleNote = state[metaKey].imageResized ? `（已缩放 ${originalWidth}×${originalHeight} → ${width}×${height}）` : `（${width}×${height}）`;
+      status.textContent = `${target === 'iterate' ? '本轮图片' : '反推图片'}：${file.name} ${scaleNote}（仅用于本次请求，不会保存到服务器）`;
+    };
+    image.onerror = () => {
+      state[b64Key] = original.split(',')[1]; state[nameKey] = file.name; state[metaKey] = null;
+      $(previewId).replaceChildren(Object.assign(document.createElement('img'), { src: original }));
+      $(dropId).classList.remove('on');
+      status.textContent = `${target === 'iterate' ? '本轮图片' : '反推图片'}：${file.name}（无法读取尺寸，未缩放）`;
+    };
+    image.src = original;
   };
   reader.readAsDataURL(file);
 }
 $('drop').onclick = () => $('file').click();
 $('file').onchange = (e) => readFile(e.target.files[0]);
+$('iterDrop').onclick = () => $('iterFile').click();
+$('iterFile').onchange = (e) => readFile(e.target.files[0], 'iterate');
 $('drop').addEventListener('dragover', (e) => { e.preventDefault(); $('drop').classList.add('on'); });
 $('drop').addEventListener('dragleave', () => $('drop').classList.remove('on'));
 $('drop').addEventListener('drop', (e) => {
   e.preventDefault(); $('drop').classList.remove('on');
   const f = e.dataTransfer.files[0]; readFile(f);
 });
+$('iterDrop').addEventListener('dragover', (e) => { e.preventDefault(); $('iterDrop').classList.add('on'); });
+$('iterDrop').addEventListener('dragleave', () => $('iterDrop').classList.remove('on'));
+$('iterDrop').addEventListener('drop', (e) => {
+  e.preventDefault(); $('iterDrop').classList.remove('on');
+  const f = e.dataTransfer.files[0]; readFile(f, 'iterate');
+});
 document.addEventListener('paste', (e) => {
   for (const it of (e.clipboardData || {}).items || []) {
-    if (it.type.startsWith('image/')) { readFile(it.getAsFile()); break; }
+    if (it.type.startsWith('image/')) { readFile(it.getAsFile(), state.tab === 'iterate' ? 'iterate' : 'reverse'); break; }
   }
 });
 
@@ -1282,17 +1342,18 @@ async function run(kind) {
         ...modelOptions, hardNote,
       };
       if (imageAssist) {
-        if (!state.imageB64) throw new Error('请先在「反推」页选择一张图片，再启用图片辅助迭代');
+        if (!state.iterImageB64) throw new Error('请先在迭代页选择本轮图片，再启用图片辅助迭代');
         payload.imageAssist = true;
         payload.imageRole = $('iterImageRole').value;
-        payload.imageB64 = state.imageB64;
+        payload.imageB64 = state.iterImageB64;
+        payload.imageMeta = state.iterImageMeta;
       }
       r = await post('/compose', payload);
     } else if (kind === 'reverse') {
       const payload = { family: state.family, ...modelOptions,
         organize: $('organize').checked, hardNote,
         engine: $('engine').value };
-      if (state.imageB64) payload.imageB64 = state.imageB64;
+      if (state.imageB64) { payload.imageB64 = state.imageB64; payload.imageMeta = state.imageMeta; }
       else if ($('imgPath').value.trim()) payload.path = $('imgPath').value.trim();
       else throw new Error('请先选图或填 NAS 路径');
       $('revEngine').innerHTML = '<span class="spin"></span> 正在反推（'
@@ -1895,6 +1956,7 @@ function renderVlmSettings(s) {
     ? (s.source?.apiKey === 'env' ? '（环境变量）' : '（已保存）') : '（未配置）';
   $('setVlmModelManual').value = s.defaultModel || '';
   $('setVlmEffort').value = s.reasoningEffort || 'auto';
+  $('setVlmTimeout').value = s.timeoutSeconds || 180;
   $('setVlmTls').value = s.tlsMode || 'verify';
   vlmModels = s.models || [];
   vlmModelsLoaded = true;
@@ -1940,6 +2002,7 @@ function vlmSettingsInput() {
     else if ($('setVlmKey').dataset.clear === '1') body.apiKey = '';
   }
   body.tlsMode = $('setVlmTls').value;
+  body.timeoutSeconds = Number($('setVlmTimeout').value);
   return body;
 }
 
@@ -1967,11 +2030,11 @@ $('fetchVlmModels').onclick = async () => {
 
 $('saveVlmSettings').onclick = async () => {
   const controls = ['saveVlmSettings', 'fetchVlmModels', 'setVlmConnection', 'setVlmBase', 'setVlmKey',
-    'setVlmKeyClear', 'setVlmModelSel', 'setVlmModelManual', 'setVlmEffort', 'setVlmTls'].map($);
+    'setVlmKeyClear', 'setVlmModelSel', 'setVlmModelManual', 'setVlmEffort', 'setVlmTimeout', 'setVlmTls'].map($);
   controls.forEach(control => { control.disabled = true; });
   try {
     const body = { ...vlmSettingsInput(), defaultModel: $('setVlmModelManual').value.trim(),
-      reasoningEffort: $('setVlmEffort').value };
+      reasoningEffort: $('setVlmEffort').value, timeoutSeconds: Number($('setVlmTimeout').value) };
     if (vlmModelsLoaded) body.models = vlmModels;
     if (!body.useTextService && !body.defaultModel) throw new Error('请选择或手填 VLM 模型名。');
     vlmOut('正在保存 VLM 设置…');

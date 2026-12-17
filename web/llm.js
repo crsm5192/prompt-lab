@@ -231,6 +231,15 @@ export function createLLM(provider) {
     const trace = { model: knownModel && /^[\w./:-]{1,96}$/.test(model) ? model : 'custom',
       input: opts.image ? 'image' : 'text', reasoningEffort: body.reasoning_effort || 'auto',
       timeoutMs: thisTimeout, outcome: 'network_error' }
+    if (opts.imageMeta && typeof opts.imageMeta === 'object') {
+      for (const key of ['imageBytes', 'imageWidth', 'imageHeight', 'imageResized']) {
+        const value = opts.imageMeta[key]
+        if (typeof value === 'number' && Number.isFinite(value)) trace[key] = value
+        else if (typeof value === 'boolean') trace[key] = value
+      }
+    } else if (opts.image && typeof opts.image === 'object' && typeof opts.image.b64 === 'string') {
+      trace.imageBytes = Math.floor(opts.image.b64.length * 3 / 4)
+    }
     try {
       const res = await sendRequest(`${b}/chat/completions`, {
         method: 'POST',
@@ -267,6 +276,7 @@ export function createLLM(provider) {
       trace.contentChars = typeof content === 'string' ? content.length : 0
       trace.hasReasoning = Boolean(choice.message?.reasoning_content || choice.message?.reasoning)
       if (Number.isSafeInteger(json.usage?.completion_tokens)) trace.completionTokens = json.usage.completion_tokens
+      if (Number.isSafeInteger(json.usage?.prompt_tokens)) trace.promptTokens = json.usage.prompt_tokens
       const empty = !content || (typeof content === 'string' && !content.trim())
       trace.outcome = empty ? 'model_empty' : 'ok'
       if (empty && trace.finishReason === 'length' && trace.hasReasoning) {

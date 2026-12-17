@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { imageMetadata } from './image-meta.js'
 
 const context = new AsyncLocalStorage()
 const routes = new Set(['/compose', '/reverse', '/nibbles/assemble', '/nibbles/convert'])
@@ -67,9 +68,13 @@ export function taskDiagnostics(directory, now = () => new Date()) {
     res.once('close', () => {
       const mode = req.body?.mode || (route === '/compose' ? 'gen' : undefined)
       const family = typeof req.body?.family === 'string' ? req.body.family.toLowerCase() : ''
+      let image = {}
+      if (typeof req.body?.imageB64 === 'string') image = imageMetadata(req.body.imageB64)
+      const engine = ['auto', 'vlm', 'wd14'].includes(req.body?.engine) ? req.body.engine : undefined
       write(res.writableFinished ? 'request_finished' : 'client_disconnected', {
         status: res.writableFinished ? res.statusCode : undefined, ms: Math.round(performance.now() - started),
         mode: modes.has(mode) ? mode : undefined, family: families.has(family) ? family : undefined,
+        engine, ...image,
         modelCalls: task.calls, ...result,
       })
     })

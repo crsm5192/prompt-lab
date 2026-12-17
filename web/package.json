@@ -7,7 +7,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test-engine.mjs && node test-layout.mjs && node test-refusal.mjs && node test-settings.mjs && node --test test-tls.mjs test-regressions.mjs test-api.mjs test-frontend.mjs ../ops/test-rules-sync.mjs"
+    "test": "node test-engine.mjs && node test-layout.mjs && node test-refusal.mjs && node test-settings.mjs && node --test test-tls.mjs test-regressions.mjs test-image-meta.mjs test-api.mjs test-frontend.mjs ../ops/test-rules-sync.mjs"
   },
   "engines": {
     "node": ">=18"

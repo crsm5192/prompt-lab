@@ -27,6 +27,7 @@ import { createSettings } from './settings.js'
 import { createCabinet, prependEntries } from './cabinet.js'
 import { searchCharacter, verifyAnchors, applyAnchorFix } from './character.js'
 import { detectRefusal, extractTagsFromVlm } from './vlm.js'
+import { imageMetadata } from './image-meta.js'
 import { createRuleStore } from './rule-store.js'
 import { qualityDirection } from './art-direction.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
@@ -211,12 +212,14 @@ async function doComposeOnce(payload, signal, blend = []) {
     if (!model) throw inputError('图片辅助迭代未配置 VLM 模型，请先到设置页配置图像模型')
     usr += `\n【图片辅助迭代规则】\n${imageRoles[payload.imageRole || 'reference']}\n`
       + '图片不是重新反推整张图的任务。只观察与反馈相关的区域，不做全量 caption；未经反馈要求，不新增偶然物件、背景细节或图片文字；保留其余主体、画风、构图、触发词、引用文字及 Layout 结构。图片无法确认的细节不要猜。'
-    image = await loadImageForVlm({ imageB64: payload.imageB64 })
+    image = await loadImageForVlm({ imageB64: payload.imageB64, imageMeta: payload.imageMeta })
     client = vlm
     chatOptions = {
       model,
       reasoningEffort: payload.vlmReasoningEffort ?? active.reasoningEffort,
       temperature: config.llm.temperature?.[mode] ?? 0.6,
+      timeoutMs: Number(active.timeoutSeconds) * 1000,
+      imageMeta: image.meta,
       signal,
     }
   }
@@ -358,7 +361,8 @@ async function doComposeOnce(payload, signal, blend = []) {
 async function loadImageForVlm(payload) {
   if (payload.imageB64) {
     const b = String(payload.imageB64)
-    return { b64: b.includes(',') ? b.split(',', 2)[1] : b, mediaType: guessMediaType(b) }
+    const raw = b.includes(',') ? b.split(',', 2)[1] : b
+    return { b64: raw, mediaType: guessMediaType(b), meta: { ...imageMetadata(raw), imageResized: payload.imageMeta?.imageResized === true } }
   }
   if (payload.path) {
     const p = asString(payload.path)
@@ -369,14 +373,16 @@ async function loadImageForVlm(payload) {
     if (!resolved.startsWith(realpathSync('/images') + '/')) throw inputError('图片路径必须在 /images/ 下')
     const buf = readFileSync(resolved)
     const mt = guessMediaTypeByExt(p)
-    return { b64: buf.toString('base64'), mediaType: mt }
+    const b64 = buf.toString('base64')
+    return { b64, mediaType: mt, meta: imageMetadata(b64) }
   }
   if (payload.url) {
     const r = await fetch(payload.url, { signal: AbortSignal.timeout(30000) })
     if (!r.ok) throw new Error(`下载图片失败：HTTP ${r.status}`)
     const buf = Buffer.from(await r.arrayBuffer())
     const mt = r.headers.get('content-type') || 'image/jpeg'
-    return { b64: buf.toString('base64'), mediaType: /^image\//.test(mt) ? mt : 'image/jpeg' }
+    const b64 = buf.toString('base64')
+    return { b64, mediaType: /^image\//.test(mt) ? mt : 'image/jpeg', meta: imageMetadata(b64) }
   }
   throw new Error('需要 path / imageB64 / url 之一')
 }
@@ -434,7 +440,8 @@ async function reverseByVlm(payload, f) {
     model,
     reasoningEffort,
     temperature: Number(vcfg.temperature ?? 0.3),
-    timeoutMs: Number(vcfg.timeoutSeconds) * 1000 || undefined,
+    timeoutMs: Number(active.timeoutSeconds) * 1000 || undefined,
+    imageMeta: img.meta,
   })
   const ms = Date.now() - t0
 

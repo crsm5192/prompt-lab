@@ -18,6 +18,20 @@ import { normalizeBaseURL, resolveUserAgentMode, validateUserAgentMode, validate
 
 const MASK = '••••••••'
 
+function validateTimeoutSeconds(value) {
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 30 || n > 600) {
+    throw Object.assign(new Error('VLM 超时时间必须是 30–600 秒的整数。'), { status: 400 })
+  }
+  return n
+}
+
+/** 读已落盘的值时只做净化：损坏的旧配置不能把整个设置页拖成 500。 */
+function sanitizeTimeoutSeconds(value, fallback) {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 30 && n <= 600 ? n : fallback
+}
+
 /**
  * @param {object} opts { dir, defaults, profile }  profile 可选 llm 或 vlm
  */
@@ -89,7 +103,9 @@ export function createSettings({ dir, defaults, profile = 'llm' }) {
       defaultModel,
       userAgentMode: resolveUserAgentMode(s.userAgentMode),
       models,
-      timeoutSeconds: Number(d.timeoutSeconds) || 180,
+      timeoutSeconds: profile === 'vlm'
+        ? sanitizeTimeoutSeconds(s.timeoutSeconds, Number(d.timeoutSeconds) || 180)
+        : (Number(d.timeoutSeconds) || 180),
       temperature: d.temperature || {},
       // 内网网关常用自签证书；文本与图像两条链路各自持有该策略，默认都是严格校验。
       tlsMode: resolveTlsMode(s.tlsMode ?? d.tlsMode),
@@ -116,6 +132,7 @@ export function createSettings({ dir, defaults, profile = 'llm' }) {
     const next = { ...cur }
 
     if (profile === 'vlm') {
+      if (patch.timeoutSeconds !== undefined) next.timeoutSeconds = validateTimeoutSeconds(patch.timeoutSeconds)
       if (patch.useTextService !== undefined) {
         if (typeof patch.useTextService !== 'boolean') throw Object.assign(new Error('请选择 VLM 服务连接方式'), { status: 400 })
         next.useTextService = patch.useTextService
@@ -182,7 +199,7 @@ export function createSettings({ dir, defaults, profile = 'llm' }) {
       userAgentMode: r.userAgentMode,
       models: r.models,
       tlsMode: r.tlsMode,
-      ...(profile === 'vlm' ? { useTextService: r.useTextService, reasoningEffort: r.reasoningEffort || 'auto' } : {}),
+      ...(profile === 'vlm' ? { useTextService: r.useTextService, reasoningEffort: r.reasoningEffort || 'auto', timeoutSeconds: r.timeoutSeconds } : {}),
       hasApiKey: !!r.apiKey,
       apiKeyMask: r.apiKey ? MASK : '',
       source: r.source,

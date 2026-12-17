@@ -220,6 +220,27 @@ console.log('\n[5] VLM 独立配置')
     assert.throws(() => fresh.save({ tlsMode: 'off' }))
     eq(fresh.resolve().tlsMode, 'allowSelfSigned')
   })
+  t('VLM 超时时间可保存、校验并在读取时净化', () => {
+    const timed = createSettings({ dir, profile: 'vlm', defaults: { ...vlmDefaults, timeoutSeconds: 120 } })
+    eq(timed.publicView().timeoutSeconds, 120)
+    eq(timed.save({ timeoutSeconds: 300 }).timeoutSeconds, 300)
+    eq(timed.resolve().timeoutSeconds, 300)
+    for (const invalid of [29, 601, 0, -1, 1.5, 'abc', null, NaN]) {
+      const before = readFileSync(timed.paths.settingsPath, 'utf8')
+      assert.throws(() => timed.save({ timeoutSeconds: invalid }))
+      eq(readFileSync(timed.paths.settingsPath, 'utf8'), before)
+      eq(timed.resolve().timeoutSeconds, 300)
+    }
+    const stored = JSON.parse(readFileSync(timed.paths.settingsPath, 'utf8'))
+    for (const broken of [5, 'x', 99999]) {
+      stored.timeoutSeconds = broken
+      writeFileSync(timed.paths.settingsPath, JSON.stringify(stored))
+      eq(timed.resolve().timeoutSeconds, 120)
+      eq(timed.publicView().timeoutSeconds, 120)
+    }
+    timed.save({ timeoutSeconds: 240 })
+    eq(timed.save({ defaultModel: 'vision-model' }).timeoutSeconds, 240)
+  })
   t('文本服务也有独立的 TLS 策略，两条链路互不影响', () => {
     const textDir = mkdtempSync(join(tmpdir(), 'pl-settings-tls-'))
     try {

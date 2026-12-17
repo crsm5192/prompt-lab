@@ -14,6 +14,14 @@ import { USER_AGENT_HEADERS } from './llm.js'
 const rules = JSON.parse(readFileSync(new URL('./rules.json', import.meta.url)))
 const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)))
 const good = '1girl, solo, white shirt,\nThe woman reads an open book by the window. Warm sunlight falls across the quiet room.'
+// 只含 IHDR 头的最小 PNG：用于验证尺寸遥测，不会产生真实图片内容。
+const png = (width, height) => {
+  const head = Buffer.alloc(24)
+  head.set([137, 80, 78, 71, 13, 10, 26, 10], 0)
+  head.writeUInt32BE(13, 8); head.write('IHDR', 12, 'ascii')
+  head.writeUInt32BE(width, 16); head.writeUInt32BE(height, 20)
+  return head.toString('base64')
+}
 
 async function fixture(fallbackToWd14 = true, corruptRules = false, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-lab-api-'))
@@ -386,6 +394,63 @@ test('the text gateway honors its own TLS mode without touching the VLM setting'
     // 非法档位拒绝，已保存值不变
     assert.equal((await f.api('/api/settings', { tlsMode: 'off' })).status, 400)
     assert.equal((await f.api('/api/settings')).body.tlsMode, 'allowSelfSigned')
+  } finally { await f.close() }
+})
+
+test('VLM timeout is configurable per install and applied to image calls', async () => {
+  const f = await fixture()
+  try {
+    const initial = await f.api('/api/vlm/settings')
+    assert.equal(initial.body.timeoutSeconds, 5)
+    assert.equal((await f.api('/api/vlm/settings', { timeoutSeconds: 29 })).status, 400)
+    assert.equal((await f.api('/api/vlm/settings', { timeoutSeconds: 601 })).status, 400)
+    assert.equal((await f.api('/api/vlm/settings', { timeoutSeconds: 'abc' })).status, 400)
+    assert.equal((await f.api('/api/vlm/settings')).body.timeoutSeconds, 5)
+
+    const saved = await f.api('/api/vlm/settings', { useTextService: true, defaultModel: 'test-model', reasoningEffort: 'low', timeoutSeconds: 45 })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.settings.timeoutSeconds, 45)
+    assert.equal((await f.api('/api/vlm/settings')).body.timeoutSeconds, 45)
+
+    f.state.replies.push({ positive: good })
+    assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'iVBORw0KGgo-test' })).status, 200)
+    assert.equal((await f.api('/api/compose', { mode: 'iterate', family: 'anima', positive: good, feedback: 'Cooler light.',
+      imageAssist: true, imageRole: 'reference', imageB64: 'iVBORw0KGgo-test' })).status, 200)
+    const { readdirSync } = await import('node:fs')
+    const rows = readdirSync(f.logDir).flatMap(name => readFileSync(join(f.logDir, name), 'utf8').trim().split('\n').map(JSON.parse))
+      .filter(row => row.event === 'model_call' && row.input === 'image')
+    assert.equal(rows.length, 2)
+    assert.ok(rows.every(row => row.timeoutMs === 45000))
+    assert.ok(rows.every(row => row.reasoningEffort === 'low'))
+    assert.ok(rows.every(row => typeof row.imageBytes === 'number'))
+  } finally { await f.close() }
+})
+
+test('image telemetry records engine, byte size and dimensions without logging image content', async () => {
+  const f = await fixture()
+  const imageB64 = png(1344, 896)
+  try {
+    f.state.replies.push({ positive: good })
+    assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64, imageMeta: { imageResized: true } })).status, 200)
+    const { readdirSync } = await import('node:fs')
+    const rows = readdirSync(f.logDir).flatMap(name => readFileSync(join(f.logDir, name), 'utf8').trim().split('\n').map(JSON.parse))
+    const finished = rows.filter(row => row.event === 'request_finished').at(-1)
+    assert.equal(finished.engine, 'vlm')
+    assert.equal(finished.imageWidth, 1344)
+    assert.equal(finished.imageHeight, 896)
+    assert.equal(finished.imageBytes, Math.floor(imageB64.length * 3 / 4))
+    const call = rows.filter(row => row.event === 'model_call').at(-1)
+    assert.equal(call.input, 'image')
+    assert.equal(call.imageWidth, 1344)
+    assert.equal(call.imageHeight, 896)
+    assert.equal(call.imageResized, true)
+    assert.equal(rows.some(row => JSON.stringify(row).includes(imageB64.slice(0, 32))), false)
+    const wd14 = await f.api('/api/reverse', { family: 'anima', engine: 'wd14', organize: false, imageB64 })
+    assert.equal(wd14.status, 200)
+    const wd14Row = readdirSync(f.logDir).flatMap(name => readFileSync(join(f.logDir, name), 'utf8').trim().split('\n').map(JSON.parse))
+      .filter(row => row.event === 'request_finished').at(-1)
+    assert.equal(wd14Row.engine, 'wd14')
+    assert.equal(wd14Row.imageWidth, 1344)
   } finally { await f.close() }
 })
 
