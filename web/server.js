@@ -646,6 +646,7 @@ function finishResult(result, family, retried = false, payload = {}, repairAttem
     for (const advisory of [...result.validation.advisories].reverse()) result.notes.unshift('建议：' + advisory)
   }
   if (!result.quality.valid) result.notes.unshift('⚠ 提示词仍需检查：' + result.quality.issues.join('；'))
+  if (result.quality.advisories?.length) result.notes.push(...result.quality.advisories.map((item) => '建议：' + item))
   if (ruleStore.warning) result.notes.unshift('⚠ ' + ruleStore.warning)
   return result
 }

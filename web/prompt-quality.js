@@ -35,6 +35,7 @@ function wantsTags(text) {
 export function reviewPrompt(result, family, task = {}) {
   const kind = family?.kind
   const issues = []
+  const advisories = []
   const positive = String(result.positive || '')
   const structured = kind === 'NL+layout' && positive.trim().startsWith('{')
   const text = unquoted(positive)
@@ -46,7 +47,7 @@ export function reviewPrompt(result, family, task = {}) {
     : (measureLength(positive, family)?.value || 0)
   const budget = promptBudget(family, mode, positive)
   const exceeded = compact && budget !== null && tokens > budget
-  const reviewed = () => ({ valid: !issues.length, issues, scope: 'text', approximateTokens: structured ? null : tokens,
+  const reviewed = () => ({ valid: !issues.length, issues, advisories, scope: 'text', approximateTokens: structured ? null : tokens,
     targetMax: budget, budget: budget === null ? null : { maxTokens: budget, exceeded, enforced: mode === 'iterate' } })
   // Iteration preserves scene facts while repacking its wording; reverse remains faithful.
   if (exceeded) {
@@ -61,6 +62,24 @@ export function reviewPrompt(result, family, task = {}) {
       if (toeHomonym) {
         issues.push(`用户要求不露出足趾，但正向提示词仍含会激活足趾词元的英文表达（"${toeHomonym[0].trim()}"，鞋头同形词与 head-to-toe 习语同样会激活足趾词元）；请彻底改用 rounded fronts / enclosed uppers / flat soles（闭合鞋面）或 full-length / from head to foot（全身取景）等零 toe 词根写法`)
       }
+    }
+  }
+  // Hands and feet stay an advisory: one overall anchor per person, never a per-joint list.
+  if (!structured && compact && kind !== 'Nibbles') {
+    const hands = (text.match(/\b(?:hands?|palms?|fingers?|fingertips?|wrists?|knuckles?)\b/gi) || []).length
+    const feet = (text.match(/\b(?:feet|foot|toes?|ankles?|soles?)\b/gi) || []).length
+    const person = /\b(?:solo|1girl|1boy|girls?|boys?|women|men|woman|man|figure|character)\b|人物|女孩|男孩|女人|男人|少女/i.test(text)
+    const extent = /\b(?:full[- ]body|full[- ]length|whole body|entire (?:figure|body)|from head to (?:toe|foot)|arms?|legs?|thighs?|knees?|stands?|standing|walks?|walking|kneels?|kneeling|crouches?|crouching|sits?|sitting|seated)\b|全身|站|走|坐|跪|蹲|手臂|胳膊|双腿|大腿|膝盖/i.test(text)
+    // A crop that already states its framing may legitimately leave hands or feet out of frame.
+    const cropped = /\b(?:close[- ]?up|portrait|bust|head[- ]and[- ]shoulders|upper body|half[- ]body|waist[- ]up|cropped at)\b|特写|半身|头像|胸像/i.test(text)
+    const tagLine = ['tag', 'tag+NL'].includes(kind) ? String(positive.split('\n')[0] || '') : ''
+    const tagHands = /\b(?:hands?|palms?|fingers?|fingertips?|wrists?)\b/i.test(tagLine)
+    const tagFeet = /\b(?:feet|foot|toes?|ankles?|soles?)\b/i.test(tagLine)
+    const duplicated = (tagHands && hands > 1) || (tagFeet && feet > 1)
+    if (person && (hands >= 4 || feet >= 4 || duplicated)) {
+      advisories.push(`手与脚被反复描写（手 ${hands} 处、脚 ${feet} 处）：同一人物的手足各只写一次整体锚点，写清归属、接触面与承重即可，不枚举指节、指甲与指趾数量`)
+    } else if (person && extent && !cropped && (hands === 0 || feet === 0)) {
+      advisories.push(`画面有肢体动作但缺少${hands === 0 ? '手' : '脚'}的锚点：补一次整体肢体链条（双臂自肩连到腕与手、双腿自髋连到踝与足），避免出图缺手缺脚或肢体悬空`)
     }
   }
   if (!['tag+NL', 'NL+layout'].includes(kind) && mode !== 'iterate') return reviewed()

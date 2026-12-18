@@ -309,6 +309,29 @@ test('MOSS plain prose, requested tags and Layout retain their separate forms', 
   assert.equal(reviewPrompt(layout, rules.families.moss, { brief: '不用 Layout。' }).valid, false)
 })
 
+test('repeated hands and feet raise a non-blocking advisory instead of a format error', () => {
+  const detailed = '1girl, solo, holding a cup,\nThe woman stands by the window. Her right hand grips the warm ceramic handle, her left hand rests flat against the glass, and her fingers curl loosely around the rim. Both bare feet are planted on the floor, her toes spread on the boards, her left foot slightly forward and her right heel lifting, the ankle angled outward as her soles press down.'
+  const result = reviewPrompt({ positive: detailed, negative: '' }, rules.families.anima, { mode: 'gen', brief: '窗边端杯子的女孩' })
+  assert.equal(result.valid, true)
+  assert.equal(result.issues.length, 0)
+  assert.match(result.advisories.join(' '), /手与脚被反复描写/)
+  assert.equal(reviewPrompt({ positive: detailed, negative: '' }, rules.families.anima, { mode: 'reverse' }).advisories.length, 0)
+})
+
+test('a full-body scene without any hand or foot anchor is nudged toward one limb-chain anchor', () => {
+  const limbless = '1girl, solo, white dress,\nThe woman stands beside a tall arched window while pale morning light spreads across the quiet room and the wooden floorboards.'
+  const result = reviewPrompt({ positive: limbless, negative: '' }, rules.families.anima, { mode: 'gen', brief: '窗边的女孩' })
+  assert.equal(result.valid, true)
+  assert.match(result.advisories.join(' '), /缺少手的锚点/)
+  const cropped = '1girl, solo, close-up portrait,\nThe woman looks toward the camera in warm afternoon light, her expression calm.'
+  assert.equal(reviewPrompt({ positive: cropped, negative: '' }, rules.families.anima, { mode: 'gen', brief: '人像特写' }).advisories.length, 0)
+})
+
+test('a single overall limb anchor passes without any advisory', () => {
+  const anchored = '1girl, solo, white dress,\nThe woman stands by the window with both arms relaxed at her sides, her hands loose and her bare feet flat on the boards, her weight even on both soles. Warm light falls across the room.'
+  assert.equal(reviewPrompt({ positive: anchored, negative: '' }, rules.families.anima, { mode: 'gen', brief: '窗边的女孩' }).advisories.length, 0)
+})
+
 test('conciseness repacks iteration wording without mutating source text or faithful reverse', () => {
   const scene = { positive: '1girl, solo, solo,\n' + 'The woman wears a red linen dress with ' + 'small '.repeat(215) + 'buttons. Warm light enters from the left window.', negative: '' }
   const saved = scene.positive

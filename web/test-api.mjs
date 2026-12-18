@@ -933,6 +933,18 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
       assert.equal(r.body.quality.retried, false)
       assert.equal(f.state.chatCalls - before, 1)
     })
+    await t.test('limb advisories appear as notes without triggering a repair call', async () => {
+      const before = f.state.chatCalls
+      const positive = '1girl, solo, holding a cup,\nThe woman stands by the window, her right hand gripping the handle, her left hand resting on the glass, her fingers curling around the rim. Both bare feet are on the floor, her toes spread on the boards, her left foot forward and her ankle angled outward as her soles press down. Warm light fills the room.'
+      f.state.replies.push({ positive })
+      const r = await f.api('/api/compose', { family: 'anima', mode: 'gen', brief: '窗边端杯子的女孩', verifyAnchors: false })
+      assert.equal(r.status, 200)
+      assert.equal(r.body.quality.valid, true)
+      assert.equal(r.body.quality.retried, false)
+      assert.equal(f.state.chatCalls - before, 1)
+      assert.match(r.body.quality.advisories.join(' '), /手与脚被反复描写/)
+      assert.match(r.body.notes.join(' '), /^建议：|建议：手与脚被反复描写/)
+    })
     await t.test('persistent pose conflicts are visible and limited to one repair call', async () => {
       const before = f.state.chatCalls
       const positive = 'An adult woman appears in full-body and half-body waist-up framing beside a window.'
