@@ -521,6 +521,12 @@
             <input type="checkbox" id="organize" checked style="width:auto"> 用 LLM 整理成目标族
           </label>
         </div>
+        <div class="hidden" id="bboxStyleField">
+          <label style="margin:0;display:flex;gap:6px;align-items:center;font-size:12px">
+            <input type="checkbox" id="bboxStyle" style="width:auto"> MOSS bbox 分区写法（全局段 + 主体段 + [bbox:x1,y1,x2,y2] 区域段）
+          </label>
+          <div class="hint">仅 MOSS 族可用：按千分坐标分区写英文正文，不用 Layout JSON、不用权重和画师前缀。需要 VLM 看图；WD14 只出标签、没有坐标，选 WD14 时此项不可用。</div>
+        </div>
         <div id="revEngine" class="hint"></div>
       </div>
 
@@ -858,6 +864,9 @@ function renderFams() {
   for (const id of ['naiControls', 'runAssemble', 'nibblesWeightHint']) {
     $(id)?.classList.toggle('hidden', state.family !== 'nibbles');
   }
+  const famKind = (state.families.find((f) => f.id === state.family) || {}).kind || '';
+  $('bboxStyleField')?.classList.toggle('hidden', famKind !== 'NL+layout');
+  syncBboxStyle();
   state.families.forEach((f) => {
     const b = document.createElement('button');
     b.className = 'fam' + (state.family === f.id ? ' on' : '');
@@ -865,6 +874,14 @@ function renderFams() {
     b.onclick = () => { state.family = f.id; renderFams(); };
     box.appendChild(b);
   });
+}
+
+// MOSS bbox 分区写法需要 VLM 看图；WD14 没有坐标，选中 WD14 时禁用此项
+function syncBboxStyle() {
+  const box = $('bboxStyle');
+  if (!box) return;
+  box.disabled = $('engine').value === 'wd14';
+  if (box.disabled) box.checked = false;
 }
 
 // ── 功能框 ─────────────────────────────────────────────────────────────────
@@ -907,7 +924,7 @@ setupCardToggles();
 // ── 页签 ───────────────────────────────────────────────────────────────────
 function setTab(tab, reveal = false) {
   state.tab = tab;
-  $('cabinetCard').classList.toggle('hidden', !['gen', 'refine'].includes(tab));
+  $('cabinetCard').classList.toggle('hidden', !['gen', 'refine', 'reverse'].includes(tab));
   $('composition').disabled = !['gen', 'refine'].includes(tab);
   document.querySelectorAll('.composition-option').forEach((option) => {
     option.disabled = $('composition').disabled;
@@ -1352,7 +1369,8 @@ async function run(kind) {
     } else if (kind === 'reverse') {
       const payload = { family: state.family, ...modelOptions,
         organize: $('organize').checked, hardNote,
-        engine: $('engine').value };
+        engine: $('engine').value, cabinetSelection: cabinetSelection() };
+      if ($('bboxStyle')?.checked) payload.bboxStyle = true;
       if (state.imageB64) { payload.imageB64 = state.imageB64; payload.imageMeta = state.imageMeta; }
       else if ($('imgPath').value.trim()) payload.path = $('imgPath').value.trim();
       else throw new Error('请先选图或填 NAS 路径');
@@ -1381,6 +1399,7 @@ $('iterImageAssist').onchange = () => {
   $('iterImageOptions').classList.toggle('hidden', !$('iterImageAssist').checked);
 };
 $('runReverse').onclick = () => run('reverse');
+$('engine').onchange = () => syncBboxStyle();
 $('copyPos').onclick = () => copy($('outPos').value);
 $('camCopy').onclick = () => copy($('camOut').textContent);
 $('camInsert').onclick = () => {

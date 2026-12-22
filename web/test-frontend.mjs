@@ -204,7 +204,7 @@ test('image reverse uses saved VLM configuration while text options remain avail
   const $ = id => document.getElementById(id)
   $('reasoningEffort').querySelector('option[value="high"]').selected = true
   const requests = []
-  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'test' },
+  const context = vm.createContext({ document, $, state: { family: 'anima', imageB64: 'test' }, escapeHtml: s => s, cabinetSelection: () => [],
     busy() {}, renderResult() {}, renderEngineInfo() {}, setStatus() {},
     post: async (path, body) => { requests.push({ path, body }); return { ok: true } } })
   await vm.runInContext(segment('async function run(', "$('runGen').onclick") + '\nrun("reverse")', context)
@@ -542,4 +542,46 @@ test('result length bar reports paragraph count for multi-paragraph prose and om
     result: { positive: '{\n\n"summary":{"caption":"Layout"}}', length: { words: 3, value: 5 }, notes: [] },
   })
   assert.equal($('outLen').textContent, '正文 3 词 / 约 5 token')
+})
+
+test('the MOSS bbox toggle appears only for NL+layout families and is disabled for WD14', () => {
+  const { document } = parseHTML(source)
+  const $ = (id) => document.getElementById(id)
+  const engine = $('engine')
+  engine.querySelector('option[value="vlm"]').selected = true
+  const state = { family: 'anima', families: [{ id: 'anima', label: 'Anima', kind: 'tag+NL' }, { id: 'moss', label: 'MOSS-Image', kind: 'NL+layout' }] }
+  const context = vm.createContext({ document, $, state })
+  vm.runInContext(helpers + segment('function renderFams(', 'function setTab(') + '\nrenderFams();', context)
+  const field = $('bboxStyleField')
+  assert.ok(field.classList.contains('hidden'))
+  $('fams').lastElementChild.click()
+  assert.equal(state.family, 'moss')
+  assert.ok(!field.classList.contains('hidden'))
+  assert.equal($('bboxStyle').disabled, false)
+  $('bboxStyle').checked = true
+  engine.querySelector('option[value="wd14"]').selected = true
+  vm.runInContext('syncBboxStyle();', context)
+  assert.equal($('bboxStyle').disabled, true)
+  assert.equal($('bboxStyle').checked, false)
+  engine.querySelector('option[value="wd14"]').selected = false
+  engine.querySelector('option[value="vlm"]').selected = true
+  vm.runInContext('syncBboxStyle();', context)
+  assert.equal($('bboxStyle').disabled, false)
+})
+
+test('reverse submits bbox style only when checked and includes the cabinet selection', async () => {
+  const { document } = parseHTML(source)
+  const $ = (id) => document.getElementById(id)
+  const requests = []
+  const context = vm.createContext({ document, $, state: { family: 'moss', imageB64: 'test' },
+    escapeHtml: s => s, cabinetSelection: () => [{ id: 'ink', mode: 'blend' }],
+    busy() {}, renderResult() {}, renderEngineInfo() {}, setStatus() {},
+    post: async (path, body) => { requests.push({ path, body }); return { ok: true } } })
+  const code = segment('async function run(', "$('runGen').onclick")
+  await vm.runInContext(code + '\nrun("reverse")', context)
+  assert.deepEqual(requests[0].body.cabinetSelection, [{ id: 'ink', mode: 'blend' }])
+  assert.equal(Object.hasOwn(requests[0].body, 'bboxStyle'), false)
+  $('bboxStyle').checked = true
+  await vm.runInContext(code + '\nrun("reverse")', context)
+  assert.equal(requests[1].body.bboxStyle, true)
 })

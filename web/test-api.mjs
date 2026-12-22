@@ -585,6 +585,70 @@ test('cabinet entries persist and ordered prefixes coexist with blended directio
   } finally { await f.close() }
 })
 
+test('MOSS reverse can use the bbox region style with VLM and cabinet entries', async () => {
+  const f = await fixture()
+  try {
+    const prose = [
+      'A digital illustration in a 3:4 vertical frame at eye level. The silver-haired librarian sits behind the desk while the bright window on the left forms the strongest mass. Palette: warm amber #C98F4B at 35%, deep walnut #4A3324 at 25%, cream #F2E8D5 at 15%, muted teal #3F6B66 at 12%, shadow grey #6E6A63 at 8%, pale gold #E7C873 at 5%. Light falls from the upper-left window; soft paper grain; the frame edges stay quiet.',
+      'librarian, seated, round glasses, turning a page. A single silver-haired woman sits behind the desk, her right hand turning the page of an open book.',
+      '[bbox:330,180,760,880] The librarian fills the right half of the frame, her left cheek catching the light;',
+      '[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;',
+    ].join('\n\n')
+    const lastText = () => f.state.requests.at(-1).messages[1].content.find((part) => part.type === 'text').text
+    f.state.replies.push({ positive: prose, params: {}, notes: [] })
+    const styled = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: true })
+    assert.equal(styled.status, 200)
+    assert.equal(styled.body.bboxStyle, true)
+    assert.equal(styled.body.validation.valid, true)
+    assert.equal(styled.body.positive, prose)
+    assert.match(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox 分区写法/)
+    assert.match(lastText(), /【MOSS bbox 分区写法/)
+    assert.match(lastText(), /0 ≤ x1 < x2 ≤ 1000/)
+
+        f.state.replies.push({ positive: 'A silver-haired librarian in a long cream dress sits behind a wooden desk, turning the page of an open book. Warm window lighting falls across her hands and the book, with the tall walnut shelves softly blurred in the background.', params: {}, notes: [] })
+    const plain = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test' })
+    assert.equal(plain.status, 200)
+    assert.equal(plain.body.bboxStyle, false)
+    assert.equal(plain.body.validation.valid, true)
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox 分区写法/)
+
+    f.state.replies.push({ positive: good, params: {}, notes: [] })
+    const anima = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', bboxStyle: true })
+    assert.equal(anima.status, 200)
+    assert.equal(anima.body.bboxStyle, false)
+
+    const before = f.state.chatCalls
+    assert.equal((await f.api('/api/reverse', { family: 'moss', engine: 'wd14', imageB64: 'test', bboxStyle: true })).status, 400)
+    assert.equal((await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: 'yes' })).status, 400)
+    assert.equal(f.state.chatCalls, before)
+
+    const cabinet = async (name, mode, text) => (await f.api('/api/cabinet', { action: 'create', name, mode, text })).body.items.at(-1)
+    const ink = await cabinet('Ink', 'blend', 'Use sparing ink washes')
+    const trigger = await cabinet('Trigger', 'prefix', 'MOSS_STYLE')
+    const selection = [{ id: ink.id, mode: 'blend' }, { id: trigger.id, mode: 'prefix' }]
+    f.state.replies.push({ positive: prose, params: {}, notes: [] })
+    const withCabinet = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: true, cabinetSelection: selection })
+    assert.equal(withCabinet.status, 200)
+    assert.equal(withCabinet.body.validation.valid, true)
+    assert.ok(withCabinet.body.positive.startsWith('MOSS_STYLE, '))
+    assert.ok(lastText().includes('Use sparing ink washes'))
+
+    f.state.replies.push({ positive: 'A silver-haired librarian in a long cream dress sits behind a wooden desk. Warm window lighting falls across her hands and the open book.', params: {}, notes: [] }, { positive: prose, params: {}, notes: [] })
+    const repair = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: true })
+    assert.equal(repair.status, 200)
+    assert.equal(repair.body.validation.retried, true)
+    assert.equal(repair.body.validation.valid, true)
+    assert.ok(JSON.stringify(f.state.requests.at(-1).messages).includes('bbox 分区写法至少需要一个'))
+
+    f.state.replies.push('I cannot view this image.')
+    const fallback = await f.api('/api/reverse', { family: 'moss', imageB64: 'test', engine: 'auto', bboxStyle: true })
+    assert.equal(fallback.status, 200)
+    assert.equal(fallback.body.engine, 'wd14')
+    assert.equal(fallback.body.bboxStyle, false)
+    assert.match(fallback.body.notes.join(' '), /WD14 只出标签、没有坐标/)
+  } finally { await f.close() }
+})
+
 test('art direction follows the selected mode across the default families', () => {
   for (const family of Object.values(rules.families)) {
     for (const mode of ['gen', 'refine']) {

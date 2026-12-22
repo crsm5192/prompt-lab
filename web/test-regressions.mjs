@@ -8,7 +8,8 @@ import { join } from 'node:path'
 import { createLLM } from './llm.js'
 import { createBooru, createViking } from './services.js'
 import { createRuleStore, validateRules } from './rule-store.js'
-import { validateOutput, validateTask, compileResultLayout } from './output.js'
+import { validateOutput, validateTask, compileResultLayout, repairInstruction } from './output.js'
+import { bboxInstruction, checkBboxOutput } from './moss-bbox.js'
 import { cleanNibbles, nibblesCheck } from './nibbles.js'
 import { buildUser, buildSystem, finalizeText, stripForbidden, stripQualityAndSafety } from './engine.js'
 import { reviewPrompt } from './prompt-quality.js'
@@ -426,4 +427,51 @@ test('MOSS user prompt guides JSON blank-line paragraphs and nudges dense single
     + ('Paragraph two describes the tall oak bookshelves and cold moonlight across the floor. ').repeat(4).trim()
   const iterAlreadySplit = buildUser({ positive: multiParaCurrent, feedback: '把灯光改成冷色月光', familyKind: 'NL+layout' }, 'iterate')
   assert.doesNotMatch(iterAlreadySplit, /【排版提醒】/)
+})
+
+const bboxProse = [
+  'A digital illustration in a 3:4 vertical frame at eye level. The silver-haired librarian sits behind the desk while the bright window on the left forms the strongest mass. Palette: warm amber #C98F4B at 35%, deep walnut #4A3324 at 25%, cream #F2E8D5 at 15%, muted teal #3F6B66 at 12%, shadow grey #6E6A63 at 8%, pale gold #E7C873 at 5%. Light falls from the upper-left window; soft paper grain; the frame edges stay quiet.',
+  'librarian, seated, round glasses, turning a page. A single silver-haired woman sits behind the desk, her right hand turning the page of an open book.',
+  '[bbox:330,180,760,880] The librarian fills the right half of the frame, her left cheek catching the light;',
+  '[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;',
+].join('\n\n')
+
+test('MOSS bbox reverse style accepts three-part prose and rejects malformed regions', () => {
+  const moss = rules.families.moss
+  const ok = validateOutput(bboxProse, moss, {}, { bboxStyle: true })
+  assert.equal(ok.valid, true)
+  assert.deepEqual(ok.issues, [])
+  assert.equal(validateOutput(bboxProse, moss).valid, true)
+  const plain = validateOutput('A woman reads by the window. Warm light falls across her hands and the open book.', moss, {}, { bboxStyle: true })
+  assert.equal(plain.valid, false)
+  assert.match(plain.issues.join(' '), /至少需要一个 \[bbox:x1,y1,x2,y2\] 区域段/)
+  const layout = validateOutput(JSON.stringify({ summary: { caption: 'A cup.' }, items: [{ caption: 'A cup.', bbox: [0, 0, 512, 512] }] }), moss, {}, { bboxStyle: true })
+  assert.equal(layout.valid, false)
+  assert.match(layout.issues.join(' '), /不能写 JSON Layout/)
+  const reversed = validateOutput(bboxProse.replace('[bbox:330,180,760,880]', '[bbox:760,180,330,880]'), moss, {}, { bboxStyle: true })
+  assert.match(reversed.issues.join(' '), /越界或顺序错误/)
+  const short = validateOutput(bboxProse.replace('[bbox:330,180,760,880]', '[bbox:330,180,760]'), moss, {}, { bboxStyle: true })
+  assert.match(short.issues.join(' '), /4 个 0–1000 的整数/)
+  const bare = validateOutput(bboxProse.replace('[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;', '[bbox:0,0,1000,220]'), moss, {}, { bboxStyle: true })
+  assert.match(bare.issues.join(' '), /bbox 后缺少区域描述/)
+  const advised = validateOutput(bboxProse.replace('catching the light;', 'catching the light.'), moss, {}, { bboxStyle: true })
+  assert.equal(advised.valid, true)
+  assert.match(advised.advisories.join(' '), /分号 ; 结尾/)
+  const weighted = validateOutput(bboxProse.replace('turning a page.', 'turning a page [book::1.2].'), moss, {}, { bboxStyle: true })
+  assert.equal(weighted.valid, true)
+  assert.match(weighted.advisories.join(' '), /权重/)
+})
+
+test('MOSS bbox repair guidance, task validation and helper checks are wired', () => {
+  const moss = rules.families.moss
+  assert.match(repairInstruction(moss, [], { bboxStyle: true }), /【MOSS bbox 分区写法/)
+  assert.doesNotMatch(repairInstruction(moss, [], { bboxStyle: true }), /【MOSS Layout 结构验收】/)
+  assert.match(repairInstruction(moss, []), /【MOSS Layout 结构验收】/)
+  assert.ok(bboxInstruction().includes('[bbox:x1,y1,x2,y2]'))
+  assert.throws(() => validateTask({ family: 'moss', engine: 'vlm', imageB64: 'x', bboxStyle: 'yes' }, true), /bboxStyle 必须是布尔值/)
+  assert.throws(() => validateTask({ family: 'moss', engine: 'wd14', imageB64: 'x', bboxStyle: true }, true), /需要 VLM 看图反推/)
+  assert.equal(validateTask({ family: 'moss', engine: 'auto', imageB64: 'x', bboxStyle: true }, true), 'reverse')
+  const check = checkBboxOutput(bboxProse)
+  assert.equal(check.valid, true)
+  assert.equal(check.bboxCount, 2)
 })

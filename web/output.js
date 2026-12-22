@@ -3,6 +3,7 @@ import { normalizeLayoutOutput } from './moss-layout.js'
 import { isCompositionMode } from './art-direction.js'
 import { nibblesCheck } from './nibbles.js'
 import { validateReasoningEffort } from './llm.js'
+import { bboxInstruction, checkBboxOutput } from './moss-bbox.js'
 
 export function inputError(message) {
   return Object.assign(new Error(message), { status: 400 })
@@ -22,6 +23,7 @@ export function validateTask(payload, reverse = false) {
     if (payload.imageB64.length > 12 * 1024 * 1024) throw inputError('图片过大，请压缩至约 9 MB 以内后重试')
   }
   if (payload.composition !== undefined && !isCompositionMode(payload.composition)) throw inputError('未知构图偏好')
+  if (payload.bboxStyle !== undefined && typeof payload.bboxStyle !== 'boolean') throw inputError('bboxStyle 必须是布尔值')
   const required = mode === 'gen' ? ['brief'] : mode === 'refine' ? ['source']
     : mode === 'iterate' ? ['positive', 'feedback'] : []
   for (const key of required) {
@@ -35,13 +37,16 @@ export function validateTask(payload, reverse = false) {
     if (payload.path && (!/^\/images\//.test(payload.path) || payload.path.split('/').includes('..'))) {
       throw inputError('图片路径必须在 /images/ 下')
     }
+    if (payload.bboxStyle === true && (payload.engine || 'auto') === 'wd14') {
+      throw inputError('MOSS bbox 分区写法需要 VLM 看图反推，请把反推引擎设为自动或强制 VLM')
+    }
   } else if (mode === 'reverse' && ![payload.refTags, payload.refDesc].some((v) => typeof v === 'string' && v.trim())) {
     throw inputError('请提供参考标签或画面描述')
   }
   return mode
 }
 
-export function validateOutput(text, family, params = {}) {
+export function validateOutput(text, family, params = {}, opts = {}) {
   const value = fieldText(text).trim()
   const issues = []
   const advisories = []
@@ -78,16 +83,21 @@ export function validateOutput(text, family, params = {}) {
   } else if (kind === 'tag' && sentences.length) {
     issues.push('本族要求逗号分隔的英文短标签，不能使用自然语言长句')
   }
+  if (opts.bboxStyle && kind === 'NL+layout') {
+    const bbox = checkBboxOutput(value)
+    issues.push(...bbox.issues)
+    advisories.push(...bbox.advisories)
+  }
   return { valid: !issues.length, unusable: false, issues, advisories }
 }
 
-export function repairInstruction(family, issues) {
+export function repairInstruction(family, issues, opts = {}) {
   return '【本次输出格式验收】' + (issues.length ? issues.join('；') + '。' : '')
     + (family.kind === 'tag+NL' ? 'positive 第一行必须是英文基础标签；然后真换行，写 2–3 句英文画面描述。' : '')
     + (family.kind === 'NL' ? 'positive 必须使用完整英文句子。' : '')
     + (family.kind === 'Nibbles' ? '按要求使用中日英自然语言，保留指定画师、质量档、引用文字和 [文本::数值] 权重。每个 bbox 后紧跟局部描述及分号。' : '')
     + (family.kind === 'tag' ? 'positive 必须使用逗号分隔的英文短标签。' : '')
-    + (family.kind === 'NL+layout' ? layoutInstruction() : '')
+    + (family.kind === 'NL+layout' ? (opts.bboxStyle ? bboxInstruction() : layoutInstruction()) : '')
     + '正文直接描述可见画面，不用 caption of 等提示词介绍语；用户要求画出的引用文字和 Layout 的 caption 字段保留。'
     + '保留用户指定的主体、数量、动作、服装、环境、机位、文字和触发词，修正已指出的书写形态、重复或相互冲突的描述；精简不得截断或删除指定内容。不要新增设定。只返回约定 JSON 信封。'
 }

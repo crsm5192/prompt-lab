@@ -52,7 +52,7 @@ export function createCabinet(path) {
     if (selection === undefined) return []
     if (!Array.isArray(selection)) throw inputError('无效的提示词柜选项')
     if (!selection.length) return []
-    if (!['gen', 'refine'].includes(mode)) throw inputError('提示词柜可用于生成和润色')
+    if (!['gen', 'refine', 'reverse'].includes(mode)) throw inputError('提示词柜可用于生成、润色和反推')
     const entries = new Map(list().map(entry => [entry.id, entry]))
     const seen = new Set()
     return selection.map(item => {

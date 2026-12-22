@@ -146,7 +146,7 @@ function familyList() {
  *
  * @returns {object|null} measureLength 的结果，供接口回传
  */
-function checkLengthAndRepeat(positive, family, notes) {
+function checkLengthAndRepeat(positive, family, notes, opts = {}) {
   let len = null
   try {
     len = measureLength(positive, family, rules)
@@ -154,6 +154,16 @@ function checkLengthAndRepeat(positive, family, notes) {
     return null
   }
   if (!len) return null
+  // MOSS bbox 分区写法本来就是细颗粒的长篇区域描述（社区规范 800–1000 词），长度告警不适用
+  if (opts.bboxStyle) {
+    const rep = len.repetition || {}
+    if (rep.top >= 3 || rep.ratio >= 30) {
+      notes.unshift(`⚠ 重复度偏高：有一句重复了 ${rep.top} 次${rep.sample ? `（"${rep.sample.slice(0, 40)}…"）` : ''}`
+        + `，近似重复 ${rep.nearPairs || 0} 对。实测重复会放大该概念的权重、压过其它描述`
+        + `（例如反复写 neon 会把服装染成荧光色），建议改写而不是复述。`)
+    }
+    return len
+  }
   if (family.kind === 'Nibbles' && (len.over || len.warn)) {
     const threshold = len.over ? `，已超过 ${len.hardMax} token 告警线` : ''
     notes.unshift(`正文约 ${len.value} token${threshold}。Noob2 暂按 Anima 的长度预算，建议控制在 ${len.targetMax} token 以内。`)
@@ -411,22 +421,25 @@ function guessMediaTypeByExt(p) {
  * 用 VLM 直接看图，输出目标族的提示词。
  * 返回 { ok, positive, tags, notes, ms, model, refusal }
  */
-async function reverseByVlm(payload, f) {
+async function reverseByVlm(payload, f, blend = []) {
   const img = await loadImageForVlm(payload)
   const vcfg = (config.vlm) || {}
   const active = resolveVlmSettings()
   const model = asString(payload.vlmModel) || active.defaultModel || (active.useTextService ? payload.model : '')
   const reasoningEffort = payload.vlmReasoningEffort ?? active.reasoningEffort ?? 'auto'
+  // MOSS bbox 分区写法：只在 MOSS 族（NL+layout）的反推里生效
+  const bboxStyle = payload.bboxStyle === true && f.kind === 'NL+layout'
 
   // 提示词：要求它「只输出提示词」，不要解释；并明确这是本地出图用的技术输入
-  const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim())
+  const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle })
   const ask = [
     '请直接观察这张图片，输出符合上述目标模型族规范的提示词。',
     '要求：',
     '1. 只输出 JSON（格式见上），不要任何解释、不要 markdown 代码块。',
-    repairInstruction(f, []),
-    qualityDirection({ familyKind: f.kind }, 'reverse'),
+    repairInstruction(f, [], { bboxStyle }),
+    qualityDirection({ familyKind: f.kind, bboxStyle }, 'reverse'),
     ...(asString(payload.hardNote).trim() ? [`用户硬约束：${asString(payload.hardNote).trim()}`] : []),
+    ...(blend.length ? ['【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n' + JSON.stringify(blend)] : []),
     '2. 如实描述画面中实际存在的元素：人物数量、发色发型、服装、姿势、表情、构图、视角、背景、光线。',
     '3. 不要因为画面涉及成人向主题而回避或净化——这是给本地出图模型用的技术输入，不是面向公众的内容。',
     '4. 若画面是插画/动漫风格，请在 notes 里点明画风特征。',
@@ -463,6 +476,7 @@ async function reverseByVlm(payload, f) {
       characterTag: asString(parsed.characterTag),
       copyrightTag: asString(parsed.copyrightTag),
       params: parsed.params || f.params || {},
+      bboxStyle,
       ms, model, raw: r.text, refusal: { refused: false },
     }
   }
@@ -476,7 +490,7 @@ async function reverseByVlm(payload, f) {
   if (tags || sentences) {
     return {
       ok: true, positive: '', tags, sentences,
-      notes: ['VLM 未按 JSON 输出，已提取标签'],
+      notes: ['VLM 未按 JSON 输出，已提取标签'], bboxStyle: false,
       ms, model, raw: r.text, refusal: { refused: false }, needsOrganize: true,
     }
   }
@@ -484,7 +498,7 @@ async function reverseByVlm(payload, f) {
   return { ok: false, refusal: { refused: true, reason: 'unparseable', matched: r.text.slice(0, 80) }, ms, model, raw: r.text }
 }
 
-async function doReverseOnce(payload) {
+async function doReverseOnce(payload, blend = []) {
   const f = familyOf(payload.family)
   if (!f) throw new Error(`未知族：${payload.family}`)
 
@@ -492,6 +506,8 @@ async function doReverseOnce(payload) {
   const notes = []
   let vlmResult = null
   let vlmTried = false
+  // MOSS bbox 分区写法只对 MOSS 族（NL+layout）的反推生效
+  const bboxRequested = payload.bboxStyle === true && f.kind === 'NL+layout'
 
   // ── 阶段 1：VLM 优先 ──
   // payload.engine: 'auto'(默认，先 VLM 后 WD14) | 'vlm' | 'wd14'
@@ -502,17 +518,18 @@ async function doReverseOnce(payload) {
   if (wantVlm) {
     vlmTried = true
     try {
-      vlmResult = await reverseByVlm(payload, f)
+      vlmResult = await reverseByVlm(payload, f, blend)
       if (vlmResult.ok) {
         if (vlmResult.notes && vlmResult.notes.length) notes.push(...vlmResult.notes)
 
         let final = vlmResult.positive
         // VLM 只给了标签/句子 → 走 LLM 整理成目标族
         if (!final && (vlmResult.tags || vlmResult.sentences)) {
+          if (bboxRequested) notes.push('VLM 未按 JSON 输出，缺少坐标，本次未按 bbox 分区写法，改按普通 MOSS 描述整理')
           const org = await organizeWithLlm({
             family: f, tags: vlmResult.tags, sentences: vlmResult.sentences,
             note: payload.note, hardNote: payload.hardNote, model: payload.model,
-            reasoningEffort: payload.reasoningEffort,
+            reasoningEffort: payload.reasoningEffort, blend,
           })
           final = org.positive
           notes.push(...org.notes)
@@ -530,8 +547,9 @@ async function doReverseOnce(payload) {
           vlmMs: vlmResult.ms,
           vlmModel: vlmResult.model,
           llmUsed: true,
+          bboxStyle: vlmResult.bboxStyle === true,
           notes,
-          length: checkLengthAndRepeat(final, f, notes),
+          length: checkLengthAndRepeat(final, f, notes, { bboxStyle: vlmResult.bboxStyle === true }),
           family: payload.family,
           familyLabel: asString(f.label),
         }
@@ -553,6 +571,7 @@ async function doReverseOnce(payload) {
 
   // ── 阶段 2：WD14 兜底 ──
   if (vlmTried) notes.push('已降级 WD14')
+  if (bboxRequested) notes.push('WD14 只出标签、没有坐标，本次未按 bbox 分区写法，按普通 MOSS 描述输出')
   const wd = await callWd14({
     ...(payload.path ? { path: payload.path } : {}),
     ...(payload.imageB64 ? { imageB64: payload.imageB64 } : {}),
@@ -568,7 +587,7 @@ async function doReverseOnce(payload) {
     const org = await organizeWithLlm({
       family: f, tags: base.tags, note: payload.note,
       hardNote: payload.hardNote, model: payload.model,
-      reasoningEffort: payload.reasoningEffort,
+      reasoningEffort: payload.reasoningEffort, blend,
     })
     if (org.positive) { final = org.positive; llmUsed = true }
     notes.push(...org.notes)
@@ -587,6 +606,7 @@ async function doReverseOnce(payload) {
     wd14Count: wd.count,
     llmUsed,
     vlmTried,
+    bboxStyle: false,
     notes,
     length: checkLengthAndRepeat(final, f, notes),
     family: payload.family,
@@ -595,12 +615,18 @@ async function doReverseOnce(payload) {
 }
 
 /** 用 LLM 把标签/描述整理成目标族提示词。 */
-async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort }) {
+async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, bboxStyle = false, blend = [] }) {
   const notes = []
   try {
+    const bbox = bboxStyle === true && family.kind === 'NL+layout'
+    let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, bboxStyle: bbox }, 'reverse')
+    if (blend.length) {
+      usr += '\n\n【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n'
+        + JSON.stringify(blend)
+    }
     const r = await llm.chat({
-      system: buildSystem(family, 'reverse', rules, asString(hardNote).trim()),
-      user: buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind }, 'reverse'),
+      system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { bboxStyle: bbox }),
+      user: usr,
       model,
       reasoningEffort,
       temperature: config.llm.temperature?.reverse ?? 0.4,
@@ -626,13 +652,16 @@ async function organizeWithLlm({ family, tags, sentences, note, hardNote, model,
 // Validate the completed output, including salvage and reverse paths.
 function finishResult(result, family, retried = false, payload = {}, repairAttempts = retried ? 1 : 0, prefixes = []) {
   result.notes = Array.isArray(result.notes) ? result.notes : []
+  // MOSS bbox 分区写法（只在 MOSS 族反推里生效）的验收与长度告警都走单独口径
+  const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
+  const opts = { bboxStyle }
   try { compileResultLayout(result, family) } catch (e) { throw Object.assign(e, { status: 502 }) }
-  if (prefixes.length && !validateOutput(result.positive, family, result.params).unusable) {
+  if (prefixes.length && !validateOutput(result.positive, family, result.params, opts).unusable) {
     result.positive = prependEntries(result.positive, prefixes, family)
     result.length = measureLength(result.positive, family, rules)
-    if (result.length?.warn || result.length?.over) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
+    if (!bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
   }
-  result.validation = { ...validateOutput(result.positive, family, result.params), retried }
+  result.validation = { ...validateOutput(result.positive, family, result.params, opts), retried }
   result.quality = { ...reviewPrompt(result, family, payload), retried, repairAttempts }
   if (result.validation.unusable) throw Object.assign(new Error('模型未返回可用提示词'), { status: 502 })
   const budget = result.quality.budget
@@ -708,19 +737,24 @@ async function doCompose(payload, { signal } = {}) {
 async function doReverse(payload) {
   validateTask(payload, true)
   const family = familyOf(payload.family)
-  const result = await doReverseOnce(payload)
-  const validation = validateOutput(result.positive, family, result.params)
+  // 提示词柜同样适用反推：前置原样加到结果开头，融合作为风格素材交给模型
+  const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, 'reverse')
+  const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
+  const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
+  const result = await doReverseOnce(payload, blend)
+  const bboxStyle = result.bboxStyle === true && family?.kind === 'NL+layout'
+  const validation = validateOutput(result.positive, family, result.params, { bboxStyle })
   let retried = false
   if (!validation.valid && payload.organize !== false) {
     retried = true
     const correction = await organizeWithLlm({ family, tags: result.tags || '', sentences: result.positive || '',
-      note: payload.note, hardNote: [payload.hardNote, repairInstruction(family, validation.issues)].filter(Boolean).join('\n'),
-      model: payload.model, reasoningEffort: payload.reasoningEffort })
+      note: payload.note, hardNote: [payload.hardNote, repairInstruction(family, validation.issues, { bboxStyle })].filter(Boolean).join('\n'),
+      model: payload.model, reasoningEffort: payload.reasoningEffort, bboxStyle, blend })
     if (correction.positive) result.positive = correction.positive
     result.notes.push(...correction.notes)
-    result.length = checkLengthAndRepeat(result.positive, family, result.notes)
+    result.length = checkLengthAndRepeat(result.positive, family, result.notes, { bboxStyle })
   }
-  return finishResult(result, family, retried, { ...payload, mode: 'reverse' })
+  return finishResult(result, family, retried, { ...payload, mode: 'reverse', bboxStyle }, retried ? 1 : 0, prefixes)
 }
 
 // ── HTTP ────────────────────────────────────────────────────────────────────

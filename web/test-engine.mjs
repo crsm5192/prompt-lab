@@ -327,6 +327,28 @@ t('anima 需要 LLM 补自然语言', () => {
   eq(r.rating, 'nsfw')
 })
 
+console.log('\n[10] MOSS bbox 分区写法')
+t('bbox 形态只注入 MOSS 反推，不进生成和其它族', () => {
+  const bboxSys = buildSystem(fam('moss'), 'reverse', merged, '', { bboxStyle: true })
+  assert(/本次形态：MOSS bbox 分区写法/.test(bboxSys), '反推系统提示缺 bbox 形态')
+  assert(!/本次形态：MOSS bbox 分区写法/.test(buildSystem(fam('moss'), 'reverse', merged, '')), '默认反推不应有 bbox 形态')
+  assert(!/本次形态：MOSS bbox 分区写法/.test(buildSystem(fam('moss'), 'gen', merged, '', { bboxStyle: true })), '生成不应有 bbox 形态')
+  assert(!/本次形态：MOSS bbox 分区写法/.test(buildSystem(fam('anima'), 'reverse', merged, '', { bboxStyle: true })), '非 MOSS 族不应有 bbox 形态')
+})
+t('bbox 用户消息用三段式说明替代 Layout 验收', () => {
+  const bboxUsr = buildUser({ familyKind: 'NL+layout', bboxStyle: true }, 'reverse')
+  assert(/本次用 MOSS bbox 分区写法/.test(bboxUsr), '缺 bbox 形态验收')
+  assert(/【MOSS bbox 分区写法/.test(bboxUsr), '缺 bbox 说明正文')
+  assert(/\[bbox:x1,y1,x2,y2\]/.test(bboxUsr))
+  assert(/0 ≤ x1 < x2 ≤ 1000/.test(bboxUsr))
+  assert(/不写 \[文字::数值\] 权重/.test(bboxUsr))
+  assert(!/【MOSS Layout 结构验收】/.test(bboxUsr), '选了 bbox 不该再要求 Layout JSON')
+  assert(/bbox 分区写法的英文正文/.test(bboxUsr), '输出提醒未切到 bbox 正文')
+  const plainUsr = buildUser({ familyKind: 'NL+layout' }, 'reverse')
+  assert(!/MOSS bbox 分区写法/.test(plainUsr))
+  assert(/【MOSS Layout 结构验收】/.test(plainUsr))
+})
+
 console.log('\n' + '='.repeat(70))
 console.log(` 结果: ${pass} 通过 / ${fail} 失败`)
 console.log('='.repeat(70))

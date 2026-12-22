@@ -14,6 +14,7 @@
 
 import { qualityDirection } from './art-direction.js'
 import { cleanNibbles } from './nibbles.js'
+import { bboxInstruction } from './moss-bbox.js'
 
 // ── 基础工具 ────────────────────────────────────────────────────────────────
 
@@ -601,7 +602,7 @@ export function styleFor(family, mode) {
  * 拼装系统提示（族规则 + 共享块 + 风格档 + 长度预算 + 输出格式）。
  * 与插件版保持一致，只去掉 DSH 相关内容。
  */
-export function buildSystem(family, mode, rules, extraNote) {
+export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   const f = family || {}
   const lines = [
     '你是一位视觉设计师与 AI 绘图提示词工程师，服务对象是本地 ComfyUI / 独立出图工作流。',
@@ -686,6 +687,12 @@ export function buildSystem(family, mode, rules, extraNote) {
     if (budget !== null) lines.push('超限文本只是待优化的中间稿：重新整合画面事实、替换重复表述，再检查长度，直到完整最终正文进入预算；不要建议用户自行删减，也不要以超限为由停止优化。')
   } else {
     lines.push('本次任务【按需求生成】：依据用户描述产出可直接出图的完整提示词，内容要具体（构图/姿势/服装/表情/光线/背景），不要空泛。')
+  }
+  if (opts.bboxStyle && f.kind === 'NL+layout' && mode === 'reverse') {
+    lines.push('【本次形态：MOSS bbox 分区写法（覆盖族规则里的 Layout / caption / 标签串形态要求）】positive 不写 JSON Layout，'
+      + '按用户消息里的 bbox 分区写法写英文正文：全局段、主体段，随后若干以 [bbox:x1,y1,x2,y2] 开头的区域段。'
+      + '族规则中关于 2–4 段 caption、Layout JSON 结构、坐标换算和 tag 串的形态条款本次不适用；'
+      + '其余族规则（媒介一致、画内文字、禁止质量词与画师名等）继续有效。')
   }
   lines.push('')
 
@@ -775,8 +782,13 @@ export function buildUser(args, mode) {
   } else if (args.familyKind === 'NL') {
     parts.push('【positive 形态验收】使用完整英文画面描述句子，不用标签列表；notes 可以中文。')
   } else if (args.familyKind === 'NL+layout') {
-    parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；按实际信息量分 2–4 个职责清晰的自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），在 JSON 的 positive 字符串内直接写入 \\n\\n（空行）分隔自然段，禁止加段标题、序号或列表符；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
-    parts.push(layoutInstruction())
+    if (args.bboxStyle) {
+      parts.push('【positive 形态验收】本次用 MOSS bbox 分区写法：positive 是纯英文正文，不是 JSON 也不是标签列表；先写全局段与主体段，再写以 [bbox:x1,y1,x2,y2] 开头的区域段；不使用 [文字::数值] 权重，不写画师名。notes 可以中文。')
+      parts.push(bboxInstruction())
+    } else {
+      parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；按实际信息量分 2–4 个职责清晰的自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），在 JSON 的 positive 字符串内直接写入 \\n\\n（空行）分隔自然段，禁止加段标题、序号或列表符；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
+      parts.push(layoutInstruction())
+    }
   }
   // 网关背后的模型可能无视系统提示里的输出格式（实测 GLM 会改写成设计文档，
   // 或自创一套 poster schema）。实测有效的双锚写法：
@@ -784,7 +796,8 @@ export function buildUser(args, mode) {
   //   ② 用户消息末尾把「positive 放什么」说破——只说"输出 JSON"它会自创 schema。
   if (args.formatRepair) parts.push(asString(args.formatRepair))
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
-    + 'positive 字段放最终提示词正文（按目标模型族的形态：caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串），'
+    + 'positive 字段放最终提示词正文（按目标模型族的形态：'
+    + (args.bboxStyle ? 'bbox 分区写法的英文正文' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
     + 'params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
   return parts.join('\n\n')
 }
