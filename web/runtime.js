@@ -7,7 +7,7 @@ import { imageMetadata } from './image-meta.js'
 import { qualityDirection } from './art-direction.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
-import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError } from './output.js'
+import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout } from './output.js'
 import {
   asString, buildSystem, buildUser, extractJson, salvageField, fieldText,
   cameraPrompt, cameraFromPrompt as cameraFromPromptText, finalizeText, measureLength,
@@ -365,15 +365,16 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const reasoningEffort = payload.vlmReasoningEffort ?? active.reasoningEffort ?? 'auto'
     // MOSS bbox 分区写法：只在 MOSS 族（NL+layout）的反推里生效
     const bboxStyle = payload.bboxStyle === true && f.kind === 'NL+layout'
+    const allowLayout = !bboxStyle && f.kind === 'NL+layout' && wantsLayout(payload)
 
     // 提示词：要求它「只输出提示词」，不要解释；并明确这是本地出图用的技术输入
-    const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle })
+    const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle, allowLayout })
     const ask = [
       '请直接观察这张图片，输出符合上述目标模型族规范的提示词。',
       '要求：',
       '1. 只输出 JSON（格式见上），不要任何解释、不要 markdown 代码块。',
-      repairInstruction(f, [], { bboxStyle }),
-      qualityDirection({ familyKind: f.kind, bboxStyle }, 'reverse'),
+      repairInstruction(f, [], { bboxStyle, allowLayout, mode: 'reverse' }),
+      qualityDirection({ familyKind: f.kind, bboxStyle, allowLayout }, 'reverse'),
       ...(asString(payload.hardNote).trim() ? [`用户硬约束：${asString(payload.hardNote).trim()}`] : []),
       ...(asString(payload.note).trim() ? [`补充要求：${asString(payload.note).trim()}`] : []),
       ...(blend.length ? ['【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n' + JSON.stringify(blend)] : []),
@@ -467,7 +468,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
             const org = await organizeWithLlm({
               family: f, tags: vlmResult.tags, sentences: vlmResult.sentences,
               note: payload.note, hardNote: payload.hardNote, model: payload.model,
-              reasoningEffort: payload.reasoningEffort, blend,
+              reasoningEffort: payload.reasoningEffort, allowLayout: !bboxRequested && wantsLayout(payload), blend,
             })
             final = org.positive
             notes.push(...org.notes)
@@ -525,7 +526,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       const org = await organizeWithLlm({
         family: f, tags: base.tags, note: payload.note,
         hardNote: payload.hardNote, model: payload.model,
-        reasoningEffort: payload.reasoningEffort, blend,
+        reasoningEffort: payload.reasoningEffort, allowLayout: !bboxRequested && wantsLayout(payload), blend,
       })
       if (org.positive) { final = org.positive; llmUsed = true }
       notes.push(...org.notes)
@@ -553,17 +554,18 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
   }
 
   /** 用 LLM 把标签/描述整理成目标族提示词。 */
-  async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, bboxStyle = false, blend = [] }) {
+  async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, bboxStyle = false, allowLayout = false, blend = [] }) {
     const notes = []
     try {
       const bbox = bboxStyle === true && family.kind === 'NL+layout'
-      let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, bboxStyle: bbox }, 'reverse')
+      const layoutAllowed = !bbox && allowLayout === true && family.kind === 'NL+layout'
+      let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, bboxStyle: bbox, allowLayout: layoutAllowed }, 'reverse')
       if (blend.length) {
         usr += '\n\n【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n'
           + JSON.stringify(blend)
       }
       const r = await llm.chat({
-        system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { bboxStyle: bbox }),
+        system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { bboxStyle: bbox, allowLayout: layoutAllowed }),
         user: usr,
         model,
         reasoningEffort,
@@ -593,8 +595,9 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     result.notes = Array.isArray(result.notes) ? result.notes : []
     // MOSS bbox 分区写法（只在 MOSS 族反推里生效）的验收与长度告警都走单独口径
     const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
-    const opts = { bboxStyle }
-    try { if (!bboxStyle) compileResultLayout(result, family) } catch (e) { throw Object.assign(e, { status: 502 }) }
+    const allowLayout = payload.mode !== 'reverse' || (!bboxStyle && wantsLayout(payload))
+    const opts = { bboxStyle, allowLayout, mode: payload.mode }
+    try { if (!bboxStyle && allowLayout) compileResultLayout(result, family) } catch (e) { throw Object.assign(e, { status: 502 }) }
     if (prefixes.length && !validateOutput(result.positive, family, result.params, opts).unusable) {
       result.positive = prependEntries(result.positive, prefixes, family)
       result.length = measureLength(result.positive, family, rules)
@@ -688,18 +691,20 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
     const result = await doReverseOnce(payload, blend)
     const bboxStyle = result.bboxStyle === true && family?.kind === 'NL+layout'
-    const validation = validateOutput(result.positive, family, result.params, { bboxStyle })
+    const allowLayout = !bboxStyle && family?.kind === 'NL+layout' && wantsLayout(payload)
+    const validationOpts = { bboxStyle, allowLayout, mode: 'reverse' }
+    const validation = validateOutput(result.positive, family, result.params, validationOpts)
     let retried = false
     if (!validation.valid && payload.organize !== false) {
       retried = true
       const correction = await organizeWithLlm({ family, tags: result.tags || '', sentences: result.positive || '',
-        note: payload.note, hardNote: [payload.hardNote, repairInstruction(family, validation.issues, { bboxStyle })].filter(Boolean).join('\n'),
-        model: payload.model, reasoningEffort: payload.reasoningEffort, bboxStyle, blend })
+        note: payload.note, hardNote: [payload.hardNote, repairInstruction(family, validation.issues, validationOpts)].filter(Boolean).join('\n'),
+        model: payload.model, reasoningEffort: payload.reasoningEffort, bboxStyle, allowLayout, blend })
       if (correction.positive) result.positive = correction.positive
       result.notes.push(...correction.notes)
       result.length = checkLengthAndRepeat(result.positive, family, result.notes, { bboxStyle })
     }
-    return finishResult(result, family, retried, { ...payload, mode: 'reverse', bboxStyle }, retried ? 1 : 0, prefixes)
+    return finishResult(result, family, retried, { ...payload, mode: 'reverse', bboxStyle, allowLayout }, retried ? 1 : 0, prefixes)
   }
 
   /** 把各族风格档整理成「预设」视图。 */

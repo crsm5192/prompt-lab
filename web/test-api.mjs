@@ -605,12 +605,36 @@ test('MOSS reverse can use the bbox region style with VLM and cabinet entries', 
     assert.match(lastText(), /【MOSS bbox 分区写法/)
     assert.match(lastText(), /0 ≤ x1 < x2 ≤ 1000/)
 
-        f.state.replies.push({ positive: 'A silver-haired librarian in a long cream dress sits behind a wooden desk, turning the page of an open book. Warm window lighting falls across her hands and the book, with the tall walnut shelves softly blurred in the background.', params: {}, notes: [] })
+    f.state.replies.push({ positive: 'A silver-haired librarian in a long cream dress sits behind a wooden desk, turning the page of an open book. Warm window lighting falls across her hands and the book, with the tall walnut shelves softly blurred in the background.', params: {}, notes: [] })
     const plain = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test' })
     assert.equal(plain.status, 200)
     assert.equal(plain.body.bboxStyle, false)
     assert.equal(plain.body.validation.valid, true)
     assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox 分区写法/)
+    assert.match(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS 普通英文描述/)
+    assert.doesNotMatch(lastText(), /【MOSS Layout 结构验收】/)
+    assert.match(lastText(), /【MOSS 普通英文反推验收】/)
+
+    const unsolicitedLayout = JSON.stringify({
+      width: 1024, height: 1024, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A silver-haired librarian behind a desk.' },
+      items: [{ label: 'character', caption: 'A silver-haired librarian.', bbox: [200, 150, 760, 900] }],
+    })
+    const fixedProse = 'A silver-haired librarian sits behind a wooden desk in a quiet library, turning the page of an open book. Warm window light falls across her cream dress and hands while tall walnut shelves recede softly in the background.'
+    f.state.replies.push({ positive: unsolicitedLayout, params: {}, notes: [] }, { positive: fixedProse, params: {}, notes: [] })
+    const repairedFromLayout = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test' })
+    assert.equal(repairedFromLayout.status, 200)
+    assert.equal(repairedFromLayout.body.bboxStyle, false)
+    assert.equal(repairedFromLayout.body.validation.retried, true)
+    assert.equal(repairedFromLayout.body.validation.valid, true)
+    assert.equal(repairedFromLayout.body.positive, fixedProse)
+
+    f.state.replies.push({ positive: prose, params: {}, notes: [] }, { positive: fixedProse, params: {}, notes: [] })
+    const repairedFromBbox = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test' })
+    assert.equal(repairedFromBbox.status, 200)
+    assert.equal(repairedFromBbox.body.validation.retried, true)
+    assert.equal(repairedFromBbox.body.validation.valid, true)
+    assert.equal(repairedFromBbox.body.positive, fixedProse)
 
     f.state.replies.push({ positive: good, params: {}, notes: [] })
     const anima = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64: 'test', bboxStyle: true })
@@ -870,7 +894,7 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
     })
     await t.test('MOSS Layout from VLM is compiled too', async () => {
       f.state.replies.push({ positive: { width: 1024, height: 1024, bbox_coord_space: 'abs', bbox_format: 'xyxy', summary: { caption: 'A cup.', meta: [], canvas: 'single' }, items: [{ label: 'object', caption: 'A cup.', bbox: [0, 0, 512, 512] }] }, params: {}, notes: [] })
-      const r = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test' })
+      const r = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', note: '使用 Layout JSON 输出' })
       assert.equal(r.status, 200)
       assert.equal(JSON.parse(r.body.positive).bbox_coord_space, 'abs_centralized')
       assert.equal(r.body.params.size, '1024x1024')

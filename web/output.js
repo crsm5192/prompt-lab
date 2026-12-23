@@ -9,6 +9,13 @@ export function inputError(message) {
   return Object.assign(new Error(message), { status: 400 })
 }
 
+export function wantsLayout(payload = {}) {
+  const text = ['note', 'hardNote', 'brief', 'feedback'].map((k) => String(payload?.[k] || '')).join('\n')
+  if (!text.trim()) return false
+  if (/(?:不要|不用|不使用|无需|禁止)\s*(?:JSON\s*)?Layout|\b(?:no|without|avoid)\s+(?:json\s+)?layout\b/i.test(text)) return false
+  return /(?:使用|输出|改为|转为|按|用)\s*(?:JSON\s*)?Layout|\b(?:use|output|as|in)\s+(?:json\s+)?layout\b|\bLayout\s+JSON\b/i.test(text)
+}
+
 export function validateTask(payload, reverse = false) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw inputError('请求必须是对象')
   if (payload.reasoningEffort !== undefined) validateReasoningEffort(payload.reasoningEffort)
@@ -55,8 +62,12 @@ export function validateOutput(text, family, params = {}, opts = {}) {
   }
   const kind = family?.kind || 'tag'
   if (kind === 'NL+layout' && value.startsWith('{')) {
-    try { compileResultLayout({ positive: value, params, notes: [] }, family) }
-    catch (e) { issues.push('Layout 结构无效：' + e.message) }
+    if (opts.mode === 'reverse' && !opts.bboxStyle && !opts.allowLayout) {
+      issues.push('本次未启用 Layout / bbox 分区写法：positive 应为普通英文画面描述，不要输出 JSON Layout')
+    } else if (!opts.bboxStyle) {
+      try { compileResultLayout({ positive: value, params, notes: [] }, family) }
+      catch (e) { issues.push('Layout 结构无效：' + e.message) }
+    }
   }
   if (kind !== 'NL+layout' && value.startsWith('{')) issues.push('正文包含 JSON 信封，应仅包含 positive 的内容')
   // Quoted text may intentionally appear in its original language on an image.
@@ -87,17 +98,24 @@ export function validateOutput(text, family, params = {}, opts = {}) {
     const bbox = checkBboxOutput(value)
     issues.push(...bbox.issues)
     advisories.push(...bbox.advisories)
+  } else if (kind === 'NL+layout' && opts.mode === 'reverse' && /\[\s*bbox\s*:/i.test(prose)) {
+    issues.push('本次未勾选 MOSS bbox 分区写法：不要输出 [bbox:x1,y1,x2,y2] 区域段，请改为普通英文画面描述')
   }
   return { valid: !issues.length, unusable: false, issues, advisories }
 }
 
 export function repairInstruction(family, issues, opts = {}) {
+  const plainReverseMoss = family.kind === 'NL+layout' && opts.mode === 'reverse' && !opts.bboxStyle && !opts.allowLayout
   return '【本次输出格式验收】' + (issues.length ? issues.join('；') + '。' : '')
     + (family.kind === 'tag+NL' ? 'positive 第一行必须是英文基础标签；然后真换行，写 2–3 句英文画面描述。' : '')
     + (family.kind === 'NL' ? 'positive 必须使用完整英文句子。' : '')
     + (family.kind === 'Nibbles' ? '按要求使用中日英自然语言，保留指定画师、质量档、引用文字和 [文本::数值] 权重。每个 bbox 后紧跟局部描述及分号。' : '')
     + (family.kind === 'tag' ? 'positive 必须使用逗号分隔的英文短标签。' : '')
-    + (family.kind === 'NL+layout' ? (opts.bboxStyle ? bboxInstruction() : layoutInstruction()) : '')
+    + (family.kind === 'NL+layout'
+      ? (opts.bboxStyle ? bboxInstruction()
+        : plainReverseMoss ? '【MOSS 普通英文反推验收】本次未启用 bbox / Layout：positive 必须写 2–4 段完整英文画面描述（段间用空行分隔），严禁输出 JSON Layout、width/height/bbox_coord_space/items 或 [bbox:x1,y1,x2,y2] 区域段。'
+          : layoutInstruction())
+      : '')
     + '正文直接描述可见画面，不用 caption of 等提示词介绍语；用户要求画出的引用文字和 Layout 的 caption 字段保留。'
     + '保留用户指定的主体、数量、动作、服装、环境、机位、文字和触发词，修正已指出的书写形态、重复或相互冲突的描述；精简不得截断或删除指定内容。不要新增设定。只返回约定 JSON 信封。'
 }

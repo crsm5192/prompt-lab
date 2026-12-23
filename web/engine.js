@@ -693,6 +693,10 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
       + '按用户消息里的 bbox 分区写法写英文正文：全局段、主体段，随后若干以 [bbox:x1,y1,x2,y2] 开头的区域段。'
       + '族规则中关于 2–4 段 caption、Layout JSON 结构、坐标换算和 tag 串的形态条款本次不适用；'
       + '其余族规则（媒介一致、画内文字、禁止质量词与画师名等）继续有效。')
+  } else if (f.kind === 'NL+layout' && mode === 'reverse' && !opts.allowLayout) {
+    lines.push('【本次形态：MOSS 普通英文描述（禁用坐标与 Layout）】本次只需要普通英文画面描述，不要输出 Layout JSON 或坐标分区。'
+      + 'positive 必须是 2–4 段连贯英文自然语言画面描述，严禁输出 JSON 对象、width/height、bbox_coord_space、items 或 [bbox:x1,y1,x2,y2] 区域段；'
+      + '族规则中关于 Layout 结构与坐标换算的条款本次不适用，只遵守普通英文 caption 规则。')
   }
   lines.push('')
 
@@ -785,6 +789,8 @@ export function buildUser(args, mode) {
     if (args.bboxStyle) {
       parts.push('【positive 形态验收】本次用 MOSS bbox 分区写法：positive 是纯英文正文，不是 JSON 也不是标签列表；先写全局段与主体段，再写以 [bbox:x1,y1,x2,y2] 开头的区域段；不使用 [文字::数值] 权重，不写画师名。notes 可以中文。')
       parts.push(bboxInstruction())
+    } else if (mode === 'reverse' && !args.allowLayout) {
+      parts.push('【positive 形态验收】本次只输出普通英文画面描述（2–4 个职责清晰的自然段，在 JSON 的 positive 字符串内直接写入 \\n\\n 空行分隔，不加段标题、序号或列表符）；严禁输出 Layout JSON（不要写 width/height/bbox_coord_space/items）或 [bbox:x1,y1,x2,y2] 区域段，不用标签列表；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
     } else {
       parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；按实际信息量分 2–4 个职责清晰的自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），在 JSON 的 positive 字符串内直接写入 \\n\\n（空行）分隔自然段，禁止加段标题、序号或列表符；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
       parts.push(layoutInstruction())
@@ -797,7 +803,7 @@ export function buildUser(args, mode) {
   if (args.formatRepair) parts.push(asString(args.formatRepair))
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
     + 'positive 字段放最终提示词正文（按目标模型族的形态：'
-    + (args.bboxStyle ? 'bbox 分区写法的英文正文' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
+    + (args.bboxStyle ? 'bbox 分区写法的英文正文' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
     + 'params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
   return parts.join('\n\n')
 }

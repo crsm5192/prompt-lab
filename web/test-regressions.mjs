@@ -475,3 +475,23 @@ test('MOSS bbox repair guidance, task validation and helper checks are wired', (
   assert.equal(check.valid, true)
   assert.equal(check.bboxCount, 2)
 })
+
+test('MOSS plain reverse rejects unsolicited Layout JSON and [bbox] regions unless requested', () => {
+  const moss = rules.families.moss
+  const layoutJson = JSON.stringify({
+    width: 1024, height: 1024, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+    summary: { caption: 'A woman reads by the window.' },
+    items: [{ label: 'character', caption: 'A woman.', bbox: [100, 100, 800, 900] }],
+  })
+  const rejectedLayout = validateOutput(layoutJson, moss, {}, { mode: 'reverse', bboxStyle: false, allowLayout: false })
+  assert.equal(rejectedLayout.valid, false)
+  assert.match(rejectedLayout.issues.join(' '), /不要输出 JSON Layout/)
+  const rejectedBbox = validateOutput(bboxProse, moss, {}, { mode: 'reverse', bboxStyle: false, allowLayout: false })
+  assert.equal(rejectedBbox.valid, false)
+  assert.match(rejectedBbox.issues.join(' '), /不要输出 \[bbox:x1,y1,x2,y2\] 区域段/)
+  const allowedLayout = validateOutput(layoutJson, moss, {}, { mode: 'reverse', bboxStyle: false, allowLayout: true })
+  assert.equal(allowedLayout.valid, true)
+  const plainRepair = repairInstruction(moss, [], { mode: 'reverse', bboxStyle: false, allowLayout: false })
+  assert.doesNotMatch(plainRepair, /【MOSS Layout 结构验收】/)
+  assert.match(plainRepair, /【MOSS 普通英文反推验收】/)
+})
