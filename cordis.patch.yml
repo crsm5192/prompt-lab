@@ -1,0 +1,4 @@
+- insert:
+    - id: prompt-lab
+      name: prompt-lab-dsh
+      config: {}

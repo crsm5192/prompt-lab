@@ -300,9 +300,45 @@ node test-services.mjs  # 外部服务客户端（需实际配置和网络）
 
 ---
 
-## 部署方式
+## 部署与安装方式
 
-### 前置条件
+Prompt Lab 同时支持两种运行形态，共享同一套规则引擎（`web/runtime.js` + `web/rules.json`）：
+
+1. **DeepSeek Harness（DSH）插件版**：直接安装进本地 DSH 客户端，会话顶部视图栏自带「提示词工作台」（英文界面为 `Prompt Lab`）选项卡与 `prompt_lab_compose` 工具，数据与凭据保存在本机 DSH 存储与凭据管理器中。
+2. **独立 Web / NAS 版**：Docker Compose 自托管 HTTP 服务（`:33002` + 可选 `:33001` WD14）。
+
+### 方式一：安装为 DeepSeek Harness（DSH）插件
+
+仓库根目录就是一个完整的 DSH 插件包（`prompt-lab-dsh`），零构建依赖，克隆后即可使用。
+
+#### 从 GitHub 直接安装
+
+在 DSH 的「插件」页面选择从 GitHub / 包规范安装，填入：
+
+```text
+github:crsm5192/prompt-lab
+```
+
+#### 从本地目录安装
+
+```bash
+git clone https://github.com/crsm5192/prompt-lab.git
+```
+
+然后在 DSH 插件管理中指向本地仓库根目录（或通过插件管理安装该路径）。
+
+#### DSH 插件版的默认行为与存储说明
+
+- **默认离线本机优先**：首次启用默认离线模式（`online: false`），仅允许本机与本地服务地址（`127.0.0.1` / `localhost` / `[::1]` / `host.docker.internal`），文本模型默认指向 `http://127.0.0.1:1234/v1`，不会预填任何远程内网 IP、代理或第三方地址。
+- **按需联网**：在插件「设置 → 连接与地址」勾选「允许外网连接（online）」并保存后，才可保存或访问非本机/本地服务的远程 LLM / VLM / WD14 / Danbooru / OpenViking 地址及 Danbooru 缩略图代理。
+- **本机隔离存储**：规则、提示词柜与连接配置保存在 DSH 本机 `storageDomain`（`state` 表），API Key 保存在 DSH `credentials` 服务（保存后仅显示状态，永不回显明文或前后缀），不会写入工作区文件。
+- **前端源码同步**：若修改了 `dsh/ui/*.js`，运行 `npm run build:client` 重新生成 `dsh/client.js`（`node dsh/build-client.mjs --check` 可校验一致性）。
+
+---
+
+### 方式二：Docker Compose 独立 Web 部署
+
+#### 前置条件
 
 - Docker + docker compose
 - 一个 OpenAI 兼容的 LLM 服务（自建网关 / 云厂商 API 都行）

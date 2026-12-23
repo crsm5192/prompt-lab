@@ -3,28 +3,21 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { dirname } from 'node:path'
 import { inputError } from './output.js'
 
-export function createCabinet(path) {
+// 提示词柜的条目逻辑（NAS 文件与 DSH 本地 KV 共用）。
+export function createCabinetStore({ load, save }) {
   function list() {
+    let items
     try {
-      const items = JSON.parse(readFileSync(path, 'utf8'))
+      items = load()
       if (!Array.isArray(items) || !items.every(entry => entry && typeof entry.id === 'string'
         && typeof entry.name === 'string' && typeof entry.text === 'string' && entry.text.trim()
         && Number.isSafeInteger(entry.version) && ['blend', 'prefix'].includes(entry.mode))) throw new Error()
-      return items
     }
     catch (error) {
       if (error.code === 'ENOENT') return []
       throw new Error('无法读取提示词柜')
     }
-  }
-
-  function save(items) {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    const temp = path + '.' + randomUUID() + '.tmp'
-    try {
-      writeFileSync(temp, JSON.stringify(items), { flag: 'wx', mode: 0o600 })
-      renameSync(temp, path)
-    } finally { rmSync(temp, { force: true }) }
+    return items
   }
 
   function change(action, body = {}) {
@@ -44,7 +37,9 @@ export function createCabinet(path) {
       if (action === 'create') items.push(entry)
       else items[index] = entry
     }
-    save(items)
+    const saved = save(items)
+    // DSH 的保存是异步的；NAS 文件保存保持同步返回。
+    if (saved && typeof saved.then === 'function') return saved.then(() => items)
     return items
   }
 
@@ -69,6 +64,20 @@ export function createCabinet(path) {
     })
   }
   return { list, change, select }
+}
+
+export function createCabinet(path) {
+  return createCabinetStore({
+    load: () => JSON.parse(readFileSync(path, 'utf8')),
+    save(items) {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      const temp = path + '.' + randomUUID() + '.tmp'
+      try {
+        writeFileSync(temp, JSON.stringify(items), { flag: 'wx', mode: 0o600 })
+        renameSync(temp, path)
+      } finally { rmSync(temp, { force: true }) }
+    },
+  })
 }
 
 export function prependEntries(positive, prefixes, family) {

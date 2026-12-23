@@ -1,6 +1,15 @@
 name: Tests
 on: [push, pull_request]
 jobs:
+  dsh-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node dsh/build-client.mjs --check
+      - run: npm run test:dsh
   web:
     runs-on: ubuntu-latest
     steps:

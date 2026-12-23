@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "提示词工作台",
+    "description": "在会话顶部视图栏提供「提示词工作台」选项卡，支持 MOSS（含 [bbox:x1,y1,x2,y2] 分区写法）、Anima、Noob2/Nibbles、Illustrious、Flux、SDXL 等多模型族的提示词生成、润色、带图迭代、图片反推与本地提示词柜。默认离线，仅允许本机与本地服务地址（127.0.0.1 / localhost / [::1] / host.docker.internal），规则与提示词柜存储在本地，API 密钥由 DSH 凭据服务管理；在设置中开启「允许外网连接」后才可访问远程模型、Danbooru 或 OpenViking。停用插件会移除会话视图选项卡，已保存的本地规则与提示词柜不会丢失。"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Prompt Lab",
+    "description": "Adds a Prompt Lab tab to the session view bar for MOSS (including [bbox:x1,y1,x2,y2] regional prompting), Anima, Noob2/Nibbles, Illustrious, Flux, and SDXL prompt generation, refinement, image-assisted iteration, reverse captioning, and a local prompt cabinet. Offline by default (local addresses 127.0.0.1 / localhost / [::1] / host.docker.internal only); rules and cabinet entries stay in local DSH storage and API keys use the DSH credentials store. Remote LLM/VLM, Danbooru, and OpenViking requests require enabling external network connections in settings. Disabling the plugin removes the session view tab while keeping saved local data."
+  }
+}

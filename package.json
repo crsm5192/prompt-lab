@@ -1,0 +1,70 @@
+{
+  "name": "prompt-lab-dsh",
+  "version": "1.0.0",
+  "description": "Local-first AI image prompt studio for DeepSeek Harness and standalone web deployment.",
+  "type": "module",
+  "license": "MIT",
+  "author": "crsm5192",
+  "homepage": "https://github.com/crsm5192/prompt-lab",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/crsm5192/prompt-lab.git"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.4",
+    "node": ">=22.0.0"
+  },
+  "main": "./dsh/host.js",
+  "icon": "./assets/icon.svg",
+  "exports": {
+    ".": "./dsh/host.js",
+    "./client": "./dsh/client.js",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh/*.js",
+    "dsh/build-client.mjs",
+    "dsh/ui/*.js",
+    "web/*.js",
+    "web/package.json",
+    "web/rules.json",
+    "web/config.json",
+    "web/composition-*.json",
+    "locale/*.json",
+    "assets/icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    }
+  },
+  "scripts": {
+    "build:client": "node dsh/build-client.mjs",
+    "test": "node --test dsh/test-model-settings.mjs dsh/test-stores.mjs dsh/test-dsh.mjs ops/test-rules-sync.mjs && npm --prefix web test",
+    "test:dsh": "node --test dsh/test-model-settings.mjs dsh/test-stores.mjs dsh/test-dsh.mjs",
+    "test:web": "npm --prefix web test"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "prompt-lab",
+    "moss",
+    "anima",
+    "nibbles",
+    "comfyui",
+    "stable-diffusion"
+  ]
+}

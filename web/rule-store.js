@@ -39,7 +39,8 @@ export function validateRules(rules) {
 }
 
 // Existing NAS mounts and backups can still contain the previous defaults.
-function positiveOnlyRules(source) {
+// 也供 DSH 本地 KV 规则存储复用同一套规范化逻辑。
+export function positiveOnlyRules(source) {
   const rules = structuredClone(source)
   const cleanList = (list) => list.map((line) => line
     .replace(' + 推荐负面提示词', '')

@@ -13,16 +13,78 @@
  */
 import { request } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { HttpsProxyAgent } from 'https-proxy-agent'
+import { connect as tlsConnect } from 'node:tls'
 
-/** 极简 JSON HTTP 客户端（支持超时与自定义头）。 */
-export function fetchJson(url, opts = {}) {
+function createProxyTunnel(proxyUrl, target, timeoutMs) {
+  const proxy = new URL(proxyUrl)
+  if (!['http:', 'https:'].includes(proxy.protocol)) throw new Error('代理地址必须使用 http 或 https')
+  const proxyHttps = proxy.protocol === 'https:'
+  const proxyLib = proxyHttps ? httpsRequest : request
+  const targetPort = Number(target.port) || (target.protocol === 'https:' ? 443 : 80)
+  const authority = `${target.hostname}:${targetPort}`
+  const auth = proxy.username || proxy.password
+    ? 'Basic ' + Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`, 'utf8').toString('base64')
+    : ''
+
+  return new Promise((resolve, reject) => {
+    const connectReq = proxyLib({
+      hostname: proxy.hostname.replace(/^\[|\]$/g, ''),
+      port: Number(proxy.port) || (proxyHttps ? 443 : 80),
+      method: 'CONNECT',
+      path: authority,
+      headers: {
+        Host: authority,
+        ...(auth ? { 'Proxy-Authorization': auth } : {}),
+      },
+    })
+    const timer = setTimeout(() => {
+      connectReq.destroy()
+      reject(new Error(`代理连接超时（${Math.round(timeoutMs / 1000)}s）`))
+    }, timeoutMs)
+
+    connectReq.once('connect', (res, socket, head) => {
+      clearTimeout(timer)
+      if (res.statusCode !== 200) {
+        socket.destroy()
+        reject(new Error(`代理 CONNECT HTTP ${res.statusCode}`))
+        return
+      }
+      if (head && head.length) socket.unshift(head)
+      if (target.protocol === 'https:') {
+        const host = target.hostname.replace(/^\[|\]$/g, '')
+        const tlsSocket = tlsConnect({
+          socket,
+          servername: /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':') ? undefined : host,
+        })
+        tlsSocket.once('secureConnect', () => resolve(tlsSocket))
+        tlsSocket.once('error', (err) => { socket.destroy(); reject(err) })
+      } else {
+        resolve(socket)
+      }
+    })
+    connectReq.once('response', (res) => {
+      clearTimeout(timer)
+      res.resume()
+      reject(new Error(`代理 CONNECT HTTP ${res.statusCode}`))
+    })
+    connectReq.once('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+    connectReq.end()
+  })
+}
+
+/** 极简 JSON HTTP 客户端（支持超时、自定义头与零依赖 HTTP CONNECT 代理隧道）。 */
+export async function fetchJson(url, opts = {}) {
   const u = new URL(url)
   if (!['http:', 'https:'].includes(u.protocol)) throw new Error('服务地址必须使用 http 或 https')
   const isHttps = u.protocol === 'https:'
   const lib = isHttps ? httpsRequest : request
+  const timeoutMs = opts.timeoutMs || 30000
   const body = opts.body === undefined ? null : Buffer.from(
     typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body), 'utf8')
+  const tunnel = opts.proxy ? await createProxyTunnel(opts.proxy, u, timeoutMs) : null
 
   return new Promise((resolve, reject) => {
     const req = lib({
@@ -30,7 +92,7 @@ export function fetchJson(url, opts = {}) {
       port: Number(u.port) || (isHttps ? 443 : 80),
       path: u.pathname + u.search,
       method: opts.method || (body ? 'POST' : 'GET'),
-      ...(opts.proxy ? { agent: new HttpsProxyAgent(opts.proxy) } : {}),
+      ...(tunnel ? { agent: false, createConnection: () => tunnel } : {}),
       headers: {
         ...(body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {}),
         ...(opts.headers || {}),
@@ -49,11 +111,15 @@ export function fetchJson(url, opts = {}) {
       })
       res.on('error', reject)
     })
-    req.on('error', (e) => reject(new Error(`${e.code || ''} ${e.message}`.trim())))
+    req.on('error', (e) => {
+      tunnel?.destroy()
+      reject(new Error(`${e.code || ''} ${e.message}`.trim()))
+    })
     const timer = setTimeout(() => {
       req.destroy()
-      reject(new Error(`超时（${Math.round((opts.timeoutMs || 30000) / 1000)}s）`))
-    }, opts.timeoutMs || 30000)
+      tunnel?.destroy()
+      reject(new Error(`超时（${Math.round(timeoutMs / 1000)}s）`))
+    }, timeoutMs)
     req.on('close', () => clearTimeout(timer))
     if (body) req.write(body)
     req.end()
