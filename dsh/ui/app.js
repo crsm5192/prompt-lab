@@ -37,6 +37,15 @@ const PROMPT_LAB_CSS = `
 .pl-root input:focus, .pl-root select:focus, .pl-root textarea:focus { border-color: var(--dsw-alias-brand-primary); }
 .pl-root textarea { resize: vertical; }
 .pl-root input[type="checkbox"] { accent-color: var(--dsw-alias-brand-primary); width: 15px; height: 15px; }
+.pl-root .pl-bbox-line { display: flex; align-items: center; gap: 8px; min-height: 30px; color: var(--dsw-alias-label-primary); cursor: pointer; }
+.pl-bbox-line > span:first-child { flex: 1; }
+.pl-bbox-line > span:last-child { font-size: 12px; min-width: 2em; color: var(--dsw-alias-label-secondary); }
+.pl-root input.pl-switch[role="switch"] { appearance: none; display: flex; flex: none; align-items: center; width: 36px; height: 20px; border-radius: 12px; margin: 0; padding: 2px; border: 1px solid var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-overlay); cursor: pointer; }
+.pl-root input.pl-switch::before { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--dsw-alias-label-secondary); }
+.pl-root input.pl-switch:checked { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
+.pl-root input.pl-switch:checked::before { transform: translateX(16px); background: var(--dsw-alias-bg-layer-1); }
+.pl-root input.pl-switch:disabled { opacity: .5; cursor: not-allowed; }
+@media (prefers-reduced-motion: no-preference) { .pl-root input.pl-switch::before { transition: transform .15s ease; } }
 .pl-root input[type="file"] { color: var(--dsw-alias-label-secondary); max-width: 100%; }
 .pl-root img { max-width: 100%; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1); display: block; }
 .pl-root code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--dsw-alias-bg-overlay); padding: 1px 4px; border-radius: 4px; }
@@ -138,7 +147,8 @@ function promptLabDefaultDraft() {
     refBase: '',
     engine: 'auto',
     organize: true,
-    bboxStyle: false,
+    genBboxStyle: false,
+    revBboxStyle: false,
     note: '',
     imgPath: '',
     imageAssist: false,
@@ -162,8 +172,11 @@ function promptLabLoadState(sessionId) {
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
     if (!parsed || typeof parsed !== 'object') return fallback
+    const draft = Object.assign(fallback.draft, parsed.draft && typeof parsed.draft === 'object' ? parsed.draft : {})
+    // 旧版分区写法曾把 bboxStyle 存进草稿；新 Layout JSON 反推开关使用独立键，不能被旧草稿静默开启。
+    delete draft.bboxStyle
     return {
-      draft: Object.assign(fallback.draft, parsed.draft && typeof parsed.draft === 'object' ? parsed.draft : {}),
+      draft,
       section: ['create', 'library', 'settings', 'rules'].includes(parsed.section) ? parsed.section : 'create',
       modeTab: ['gen', 'reverse', 'refine', 'iterate'].includes(parsed.modeTab) ? parsed.modeTab : 'gen',
       libTab: ['tags', 'characters', 'vault'].includes(parsed.libTab) ? parsed.libTab : 'tags',

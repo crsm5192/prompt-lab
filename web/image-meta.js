@@ -13,6 +13,9 @@ export function imageMetadata(b64) {
       const kind = b.toString('ascii', 12, 16)
       if (kind === 'VP8X') { width = 1 + b.readUIntLE(24, 3); height = 1 + b.readUIntLE(27, 3) }
       else if (kind === 'VP8L' && b[20] === 0x2f) { width = 1 + b[21] + ((b[22] & 0x3f) << 8); height = 1 + (b[22] >> 6) + (b[23] << 2) + ((b[24] & 0x0f) << 10) }
+      else if (kind === 'VP8 ' && b.length >= 30 && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) {
+        width = b.readUInt16LE(26) & 0x3fff; height = b.readUInt16LE(28) & 0x3fff
+      }
     } else if (b.length >= 4 && b[0] === 0xff && b[1] === 0xd8) {
       for (let i = 2; i + 9 < b.length;) {
         if (b[i] !== 0xff) { i++; continue }

@@ -43,8 +43,8 @@
 
 | 页签 | 作用 |
 |---|---|
-| **生成** | 从一段需求描述编译出完整正向提示词 |
-| **反推** | 上传图片或给路径，反推出提示词（VLM 优先，拒答降级 WD14；MOSS 族可选 bbox 分区写法） |
+| **生成** | 从需求描述生成正向提示词；MOSS 可开启 bbox（Layout JSON）自动布局 |
+| **反推** | 上传图片或给路径反推提示词；普通模式可降级 WD14，MOSS bbox（Layout JSON）仅用 VLM |
 | **润色** | 把已有的提示词改写成目标族的规范格式 |
 | **迭代** | 在上一版基础上按新要求增量修改 |
 | **标签** | Danbooru 标签搜索：热度、释义、同图共现、示例图 |
@@ -68,7 +68,7 @@
 | **Anima** | 标签段 + 自然语言混排 | Qwen 系文本编码器 |
 | **Krea 2** | 纯英文自然语言 | Qwen3-VL 编码器 |
 | **通用** | Danbooru 标签流 | 其它 SDXL 衍生 |
-| **MOSS-Image** | caption / tag 串 / Layout JSON 三形态；反推可选 bbox 分区写法 | OpenMOSS 官方规范 |
+| **MOSS-Image** | caption / tag 串 / Layout JSON；生成、反推各有独立的 bbox 开关 | OpenMOSS 官方规范 |
 
 族的定义在 `web/rules.json`，共用的写作纪律在 `sharedBlocks` 里复用。
 
@@ -102,11 +102,17 @@ MOSS-Image 支持用边界框控制画面元素位置。官方规范里模型吃
 
 规则依据 [OpenMOSS/MOSS-Image](https://github.com/OpenMOSS/MOSS-Image)（Apache-2.0）。
 
-### MOSS-Image 的 bbox 分区写法（反推可选）
+### 生成与反推：MOSS bbox（Layout JSON）
 
-反推页选 MOSS 族并勾选「MOSS bbox 分区写法」后，`positive` 改为三段式英文正文：① 全局段（媒介画幅、视角、整体场景、最关键构图关系、约 6 组带 `#RRGGBB` 和占比的调色板、光源与材质）；② 主体段（逗号分隔的英文短标签串收尾加句号，再接自然语言锁定数量、外观、动作）；③ 若干以 `[bbox:x1,y1,x2,y2]` 开头的区域段，按「主体整体 → 环境结构 → 重要分区 → 特写细节 → 边缘细节」排列，以分号收尾。坐标是 0–1000 的千分坐标，原点在左上角，须 0 ≤ x1 < x2 ≤ 1000、0 ≤ y1 < y2 ≤ 1000；`[bbox:0,0,1000,1000]` 表示整幅画面。
+Web 和 DSH 工作台选择 MOSS-Image 后，生成、反推页各有一个独立开关，均默认关闭。关闭时保留原有生成逻辑和普通英文反推；明确要求 Layout 的路径仍可用。开启时，两页的「复制正向」都得到可以直接使用的单行 JSON，不再输出旧的 `[bbox:…]` 千分坐标段落。
 
-这个写法来自社区 reverse-image-prompt 规范的 MOSS 适配：原规范的 `[文字::数值]` 权重和画师前缀属于 Noob2，MOSS 不适用，因此不提供。坐标只有 VLM 能给，WD14 只出标签；选 WD14 时该选项被禁用，自动降级 WD14 时会退回普通 MOSS 描述并在备注说明。校验与说明在 `web/moss-bbox.js`：缺 bbox、坐标非法或写成 JSON Layout 会阻断验收，缺分号或出现权重只在备注里提示。
+- **生成**：填写需求和构图偏好即可，无须上传图片。需要固定画布时可写 `画布 864x1536`（宽×高，均为 16 的正整数倍）。
+- **反推**：视觉模型按图中可见范围定位，默认按送入模型的图片尺寸对齐到 16 的倍数。选强制 WD14 时开关不可用；开启时 VLM 失败会明确报错，不用 WD14 标签代替坐标。允许格式修正时，使用同一张图片重试一次。
+- **复制**：提示词柜前置内容写在 `summary.caption` 内。每项 `bbox` 为相对画布中心的像素坐标 `[y_min,x_min,y_max,x_max]`。画布宽高见结果参数 `params.size`，不放进正向正文。下例为 864×1536 的全图和局部框：
+
+```json
+{"summary":{"caption":"A watercolor winter poster.","canvas":"single"},"items":[{"label":"object","caption":"Snow falls across a blue sky.","bbox":[-768,-432,768,432]},{"label":"text","caption":"A short title.","text":"冬日集市","bbox":[-688,-400,-528,400]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}
+```
 
 ---
 
@@ -200,9 +206,9 @@ MOSS-Image 支持用边界框控制画面元素位置。官方规范里模型吃
 **反推一张图**
 
 1. 切「反推」页 → 选图或填图片路径
-2. 引擎选 `auto`：先试多模态模型，模型拒答/失败自动降 WD14
-3. 结果会标注走的是哪条通道、耗时多少、拒答原因是什么
-4. MOSS 族可勾选「MOSS bbox 分区写法」，让 VLM 按三段式英文正文加 `[bbox:x1,y1,x2,y2]` 区域段反推；需要 VLM 看图，WD14 不可用
+2. 引擎选 `auto`：普通反推优先用多模态模型，模型拒答/失败时可降级 WD14
+3. MOSS 族可在运行前打开「MOSS bbox（Layout JSON）」；此时仅使用 VLM 看图定位
+4. 查看结果中标注的引擎、耗时与尺寸，复制正向提示词
 
 **迭代**
 
@@ -231,7 +237,7 @@ curl -s 'http://127.0.0.1:33002/api/tags?q=long%20hair&limit=10'
 
 `mode` 取 `gen` / `refine` / `iterate` / `reverse`。
 `engine` 取 `auto` / `vlm` / `wd14`。
-反推可加 `bboxStyle: true`（仅 MOSS 族、需 VLM，可配 `cabinetSelection`）切换到 bbox 分区写法；`family` 属 MOSS 族以外的请求会被忽略该字段。
+MOSS 生成（`POST /api/compose`，`mode: "gen"`）与图片反推（`POST /api/reverse`，`engine: "auto"` 或 `"vlm"`）都可传 `bboxStyle: true`，可配 `cabinetSelection`。成功时 `positive` 是单行 Layout JSON 字符串，解析一次即可获取坐标。开启后若仍得不到有效布局，将报错而不是交付不符合格式的正文。其他生成族、润色、迭代不支持此开关；非 MOSS 反推维持原有处理。
 
 ---
 
@@ -256,7 +262,7 @@ curl -s 'http://127.0.0.1:33002/api/tags?q=long%20hair&limit=10'
 │   ├── llm.js           # OpenAI 兼容客户端（含 vision）
 │   ├── vlm.js           # 拒答检测：区分「真拒答」与「软回避」
 │   ├── moss-layout.js   # MOSS-Image Layout 草稿编译器
-│   ├── moss-bbox.js     # MOSS 反推 bbox 分区写法：说明文本与正文校验
+│   ├── moss-bbox.js     # MOSS 生成和反推的 Layout 开关：草稿要求与画布选择
 │   ├── settings.js      # 运行时设置（URL/key/模型，密钥单独落盘）
 │   ├── services.js      # Danbooru / OpenViking 客户端
 │   ├── character.js     # 角色标签核验与修正

@@ -328,24 +328,30 @@ t('anima 需要 LLM 补自然语言', () => {
 })
 
 console.log('\n[10] MOSS bbox 分区写法')
-t('bbox 形态只注入 MOSS 反推，不进生成和其它族', () => {
-  const bboxSys = buildSystem(fam('moss'), 'reverse', merged, '', { bboxStyle: true })
-  assert(/本次形态：MOSS bbox 分区写法/.test(bboxSys), '反推系统提示缺 bbox 形态')
-  assert(!/本次形态：MOSS bbox 分区写法/.test(buildSystem(fam('moss'), 'reverse', merged, '')), '默认反推不应有 bbox 形态')
-  assert(!/本次形态：MOSS bbox 分区写法/.test(buildSystem(fam('moss'), 'gen', merged, '', { bboxStyle: true })), '生成不应有 bbox 形态')
-  assert(!/本次形态：MOSS bbox 分区写法/.test(buildSystem(fam('anima'), 'reverse', merged, '', { bboxStyle: true })), '非 MOSS 族不应有 bbox 形态')
+t('只有 MOSS 的生成和反推开关可以强制 Layout JSON', () => {
+  for (const mode of ['gen', 'reverse', 'refine', 'iterate']) {
+    const forced = mode === 'gen' || mode === 'reverse'
+    const marker = /本次形态：MOSS bbox · Layout JSON/
+    assert(marker.test(buildSystem(fam('moss'), mode, merged, '', { bboxStyle: true })) === forced, mode)
+    assert(!marker.test(buildSystem(fam('moss'), mode, merged, '')), '默认不强制 bbox')
+    assert(!marker.test(buildSystem(fam('anima'), mode, merged, '', { bboxStyle: true })), '非 MOSS 族不应强制 Layout')
+  }
 })
-t('bbox 用户消息用三段式说明替代 Layout 验收', () => {
-  const bboxUsr = buildUser({ familyKind: 'NL+layout', bboxStyle: true }, 'reverse')
-  assert(/本次用 MOSS bbox 分区写法/.test(bboxUsr), '缺 bbox 形态验收')
-  assert(/【MOSS bbox 分区写法/.test(bboxUsr), '缺 bbox 说明正文')
-  assert(/\[bbox:x1,y1,x2,y2\]/.test(bboxUsr))
-  assert(/0 ≤ x1 < x2 ≤ 1000/.test(bboxUsr))
-  assert(/不写 \[文字::数值\] 权重/.test(bboxUsr))
-  assert(!/【MOSS Layout 结构验收】/.test(bboxUsr), '选了 bbox 不该再要求 Layout JSON')
-  assert(/bbox 分区写法的英文正文/.test(bboxUsr), '输出提醒未切到 bbox 正文')
+t('强制 bbox 明确使用同一像素草稿，保留生成与忠实反推各自的构图要求', () => {
+  for (const mode of ['gen', 'reverse']) {
+    const usr = buildUser({ familyKind: 'NL+layout', bboxStyle: true, targetSize: '864x1536' }, mode)
+    assert(/【MOSS bbox · Layout JSON】/.test(usr))
+    assert(/bbox_coord_space="abs"、bbox_format="xyxy"/.test(usr))
+    assert(/画布固定为 864x1536/.test(usr))
+    assert(/0 ≤ x1 < x2 ≤ width/.test(usr))
+    assert(/MOSS Layout 草稿对象/.test(usr))
+    assert(!/\[bbox:|区域段|本次只输出普通/.test(usr))
+    assert((mode === 'gen' ? /按需求与构图偏好/ : /按图中实际可见的位置/).test(usr))
+  }
+})
+t('默认反推不输出坐标，保留明确 Layout 要求和普通生成路径', () => {
   const plainUsr = buildUser({ familyKind: 'NL+layout' }, 'reverse')
-  assert(!/MOSS bbox 分区写法/.test(plainUsr))
+  assert(!/【MOSS bbox · Layout JSON】/.test(plainUsr))
   assert(!/【MOSS Layout 结构验收】/.test(plainUsr), '未勾选 bbox 的默认反推不应注入 Layout 结构验收')
   assert(/严禁输出 Layout JSON/.test(plainUsr), '默认反推应明确禁止 Layout JSON')
   assert(/本次形态：MOSS 普通英文描述/.test(buildSystem(fam('moss'), 'reverse', merged, '')), '默认反推系统提示应明确锁定普通英文描述')
@@ -353,6 +359,7 @@ t('bbox 用户消息用三段式说明替代 Layout 验收', () => {
   assert(/【MOSS Layout 结构验收】/.test(explicitLayoutUsr), '显式允许 Layout 时仍提供 Layout 结构验收')
   const genUsr = buildUser({ familyKind: 'NL+layout', brief: '制作一张双栏海报' }, 'gen')
   assert(/【MOSS Layout 结构验收】/.test(genUsr), '生成模式仍保留 Layout 结构验收')
+  assert(!/本次必须使用 Layout/.test(genUsr))
 })
 
 console.log('\n' + '='.repeat(70))

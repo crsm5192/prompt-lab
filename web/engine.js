@@ -268,7 +268,9 @@ export function finalizeText(text, family, rules) {
   const trimmed = asString(text).trim()
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
-      JSON.parse(trimmed)
+      const obj = JSON.parse(trimmed)
+      // Layout 的画内文字可包含 URL、换行、@ 或 BREAK；不能把 JSON 当作标签流切分。
+      if (family?.kind === 'NL+layout' && obj.summary && Array.isArray(obj.items)) return trimmed
       return stripForbidden(trimmed, rules && rules.wording)
     } catch { /* 不是合法 JSON，走常规清洗 */ }
   }
@@ -604,12 +606,13 @@ export function styleFor(family, mode) {
  */
 export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   const f = family || {}
+  const bbox = opts.bboxStyle === true && f.kind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
   const lines = [
     '你是一位视觉设计师与 AI 绘图提示词工程师，服务对象是本地 ComfyUI / 独立出图工作流。',
     `目标模型族：${asString(f.label)}（提示词范式：${KIND_TEXT[asString(f.kind)] || '标签流'}）`,
     '',
     '【输出方式（全程有效，优先级最高）】你的回复必须且只能是一个 JSON 对象：'
-    + '{"positive": "...", "params": {...}, "notes": [...], '
+    + (bbox ? '{"positive": {...}, ' : '{"positive": "...", ') + '"params": {...}, "notes": [...], '
     + '"characterTag": "...", "copyrightTag": "..."}。'
     + '不要输出 markdown、设计文档、HTML/SVG 代码、ASCII 示意图或任何解释文字；'
     + '提示词正文只写入 positive。所有模型和任务都只编写正向提示词，禁止在任何字段附加负面词或压制词列表。'
@@ -688,11 +691,9 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   } else {
     lines.push('本次任务【按需求生成】：依据用户描述产出可直接出图的完整提示词，内容要具体（构图/姿势/服装/表情/光线/背景），不要空泛。')
   }
-  if (opts.bboxStyle && f.kind === 'NL+layout' && mode === 'reverse') {
-    lines.push('【本次形态：MOSS bbox 分区写法（覆盖族规则里的 Layout / caption / 标签串形态要求）】positive 不写 JSON Layout，'
-      + '按用户消息里的 bbox 分区写法写英文正文：全局段、主体段，随后若干以 [bbox:x1,y1,x2,y2] 开头的区域段。'
-      + '族规则中关于 2–4 段 caption、Layout JSON 结构、坐标换算和 tag 串的形态条款本次不适用；'
-      + '其余族规则（媒介一致、画内文字、禁止质量词与画师名等）继续有效。')
+  if (bbox) {
+    lines.push('【本次形态：MOSS bbox · Layout JSON】用户已明确选择 Layout，覆盖自动形态选择；positive 必须是含 summary 和 items 的 Layout 草稿对象。'
+      + '只提供左上角原点的实际像素 abs / xyxy，中心坐标转换由工作台完成。保留指定触发词、媒介、画内原文和各主体关系。')
   } else if (f.kind === 'NL+layout' && mode === 'reverse' && !opts.allowLayout) {
     lines.push('【本次形态：MOSS 普通英文描述（禁用坐标与 Layout）】本次只需要普通英文画面描述，不要输出 Layout JSON 或坐标分区。'
       + 'positive 必须是 2–4 段连贯英文自然语言画面描述，严禁输出 JSON 对象、width/height、bbox_coord_space、items 或 [bbox:x1,y1,x2,y2] 区域段；'
@@ -723,7 +724,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   lines.push('')
   lines.push('【再次强调输出方式】只输出一个 JSON 对象，不要解释文字，不要 markdown 代码块，'
     + '不要设计文档，不要 SVG/HTML/ASCII 示意图。格式：')
-  lines.push('{"positive": "最终正向提示词",'
+  lines.push((bbox ? '{"positive": {"width": ..., "height": ..., "bbox_coord_space": "abs", "bbox_format": "xyxy", "summary": {...}, "items": [...]},' : '{"positive": "最终正向提示词",')
     + ' "params": {"steps": "", "cfg": "", "sampler": "", "size": ""}, "notes": ["不超过 3 条中文要点"],'
     + ' "characterTag": "画面主要角色的 danbooru 标签（无角色留空）", "copyrightTag": "作品名的 danbooru 标签（无作品留空）"}')
   return lines.join('\n')
@@ -743,6 +744,7 @@ export function layoutInstruction() {
 /** 拼装用户消息。 */
 export function buildUser(args, mode) {
   const parts = []
+  const bbox = args.bboxStyle === true && args.familyKind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
   if (mode === 'gen') {
     parts.push(`需求描述：${asString(args.brief).trim()}`)
     if (asString(args.base).trim()) parts.push(`必须包含的基底词/触发词：${asString(args.base).trim()}`)
@@ -780,15 +782,14 @@ export function buildUser(args, mode) {
     if (asString(args.note).trim()) parts.push(`额外要求：${asString(args.note).trim()}`)
   }
   if (asString(args.hardNote).trim()) parts.push(`【用户硬约束】${asString(args.hardNote).trim()}`)
-  parts.push(qualityDirection(args, mode))
+  parts.push(qualityDirection({ ...args, bboxStyle: bbox }, mode))
   if (args.familyKind === 'tag+NL') {
     parts.push('【positive 形态验收】必须用英文。第一行写逗号分隔的基础标签；真换行后写 2–3 句完整英文自然语言，保留动作、外观、环境和光影。不得只写标签，不得将中文需求照抄成标签。notes 可以中文。')
   } else if (args.familyKind === 'NL') {
     parts.push('【positive 形态验收】使用完整英文画面描述句子，不用标签列表；notes 可以中文。')
   } else if (args.familyKind === 'NL+layout') {
-    if (args.bboxStyle) {
-      parts.push('【positive 形态验收】本次用 MOSS bbox 分区写法：positive 是纯英文正文，不是 JSON 也不是标签列表；先写全局段与主体段，再写以 [bbox:x1,y1,x2,y2] 开头的区域段；不使用 [文字::数值] 权重，不写画师名。notes 可以中文。')
-      parts.push(bboxInstruction())
+    if (bbox) {
+      parts.push(bboxInstruction(args.targetSize))
     } else if (mode === 'reverse' && !args.allowLayout) {
       parts.push('【positive 形态验收】本次只输出普通英文画面描述（2–4 个职责清晰的自然段，在 JSON 的 positive 字符串内直接写入 \\n\\n 空行分隔，不加段标题、序号或列表符）；严禁输出 Layout JSON（不要写 width/height/bbox_coord_space/items）或 [bbox:x1,y1,x2,y2] 区域段，不用标签列表；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
     } else {
@@ -803,7 +804,7 @@ export function buildUser(args, mode) {
   if (args.formatRepair) parts.push(asString(args.formatRepair))
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
     + 'positive 字段放最终提示词正文（按目标模型族的形态：'
-    + (args.bboxStyle ? 'bbox 分区写法的英文正文' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
+    + (bbox ? 'MOSS Layout 草稿对象，使用 abs / xyxy 像素框' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
     + 'params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
   return parts.join('\n\n')
 }

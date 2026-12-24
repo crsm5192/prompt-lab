@@ -1,7 +1,7 @@
 /**
  * 创作面板 —— DSH 版 Composer。
  * 对等独立版的四种创作模式：生成 / 反推 / 润色 / 迭代。
- * 修正点：MOSS 默认族；bbox 反推不显示普通长度预算；/images/ 路径仅限已配置的强制 WD14；
+ * 修正点：MOSS 默认族；生成和反推独立选择 bbox Layout；/images/ 路径仅限已配置的强制 WD14；
  * 图片优先本机上传且只保留在内存（不落盘）；相机与高级可折叠；进度/取消由外壳统一提供。
  * 纯 JS（无 JSX / import / export），构建时与其他 ui 源文件拼入同一闭包；顶层只定义 function Composer({ ui })。
  */
@@ -58,7 +58,7 @@ function Composer({ ui }) {
     ['high', '高', 'High'],
   ]
   const ENGINES = [
-    ['auto', '自动（VLM 优先，拒答降级 WD14）', 'Auto (VLM first, fallback to WD14 on refusal)'],
+    ['auto', '自动（VLM 优先）', 'Auto (VLM first)'],
     ['vlm', '强制 VLM（不降级，失败即报错）', 'Force VLM (no fallback; fail on error)'],
     ['wd14', '强制 WD14（跳过 VLM）', 'Force WD14 (skip VLM)'],
   ]
@@ -392,6 +392,7 @@ function Composer({ ui }) {
       family,
       brief: d.idea || '',
       base: d.base || '',
+      ...(isMoss && d.genBboxStyle === true ? { bboxStyle: true } : {}),
       composition,
       hardNote,
       cabinetSelection: cabinetSelection(),
@@ -447,7 +448,7 @@ function Composer({ ui }) {
     }, modelOptions())
     const note = String(d.note || '').trim()
     if (note) payload.note = note
-    if (!!d.bboxStyle && engine !== 'wd14' && isMoss) payload.bboxStyle = true
+    if (isMoss && d.revBboxStyle === true && engine !== 'wd14') payload.bboxStyle = true
     if (uploaded) {
       // 图片优先本机上传：即使同时填了路径也只发上传图，避免 path 与 imageB64 同传被拒。
       payload.imageB64 = uploaded.b64
@@ -727,7 +728,7 @@ function Composer({ ui }) {
 
     const body = []
     if (!r) {
-      body.push(h('div', { key: 'empty', className: 'pl-muted' }, t('还没有结果。填好左侧输入后点击运行；生成、润色、反推与迭代的结果会显示在这里。', 'No result yet. Fill in the inputs on the left and run; results from generation, refinement, reverse and iteration appear here.')))
+      body.push(h('div', { key: 'empty', className: 'pl-muted' }, t('填好下方输入或选择图片后运行，结果会显示在这里。', 'Fill in the input below or choose an image, then run the task to see the result here.')))
     } else {
       const resTab = r._uiTab || (r.mode === 'reverse' ? 'reverse' : (r.mode || ''))
       const resMode = r._uiMode || resTab
@@ -743,6 +744,7 @@ function Composer({ ui }) {
       }
       const tabChanged = !!(resTab && resTab !== activeTab)
       const famChanged = !!(resFamily && resFamily !== family)
+      const selectedBbox = activeTab === 'gen' ? d.genBboxStyle === true : d.revBboxStyle === true && d.engine !== 'wd14'
       if (r._stale) {
         body.push(h('div', { key: 'stale-run', className: 'pl-warn', role: 'status' },
           t(r._staleNoteZh || '下方仍为上一轮结果。', r._staleNoteEn || 'The output below is still from the previous run.')))
@@ -751,6 +753,9 @@ function Composer({ ui }) {
           t('注意：已切换模式或模型族，下方仍是上一轮结果（', 'Note: mode or family changed; the output below is from the previous run (')
           + [resModePair ? t(resModePair[0], resModePair[1]) : '', resFamLabel].filter(Boolean).join(' · ')
           + t('），重新运行后更新。', '). Run again to update.')))
+      } else if (isMoss && ['gen', 'reverse'].includes(resMode) && selectedBbox !== isBbox) {
+        body.push(h('div', { key: 'stale-bbox', className: 'pl-warn', role: 'status' },
+          t('bbox 开关已更改。下方仍是上次结果，重新运行后更新。', 'The bbox switch changed. Run again to update the previous result below.')))
       }
       // 引擎信息（反推）
       if (r.engine === 'vlm') {
@@ -770,11 +775,11 @@ function Composer({ ui }) {
         ? h('div', { key: 'pos', className: 'pl-result pl-grow' }, pos)
         : h('div', { key: 'pos-empty', className: 'pl-muted' }, t('（无正向内容）', '(No positive content)')))
 
-      // 长度与迭代预算：bbox 分区写法不套用普通长度提示，只保留重复度等 notes。
+      // 只标注当前结果，不用已切换的草稿状态判断格式。
       if (isBbox) {
         body.push(h('div', { key: 'bbox-note', className: 'pl-muted' }, t(
-          'MOSS bbox 分区写法：按区域正文输出，不套用普通长度预算提示。',
-          'MOSS bbox regional style: output is written per region and does not use the ordinary length budget notice.')))
+          'MOSS Layout JSON · abs_centralized / yxyx · 复制正向即可使用。',
+          'MOSS Layout JSON · abs_centralized / yxyx · copy the positive prompt to use it.')))
       } else if (len && len.words) {
         const trimmed = pos.trim()
         const paras = trimmed && !trimmed.startsWith('{')
@@ -871,6 +876,26 @@ function Composer({ ui }) {
       body)
   }
 
+  const renderBboxSwitch = (key, wd14 = false) => {
+    if (!isMoss) return null
+    const checked = !wd14 && d[key] === true
+    const hint = key === 'genBboxStyle'
+      ? t('按需求和构图安排元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。', 'Place elements from the brief and composition. Output single-line JSON (bbox_coord_space: abs_centralized, bbox_format: yxyx).')
+      : wd14
+        ? t('WD14 不提供坐标。请选择自动或强制 VLM。', 'WD14 has no boxes. Select Auto or Force VLM.')
+        : t('按图片定位元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。开启后只用 VLM，不降级到 WD14。', 'Use the image to produce single-line JSON (bbox_coord_space: abs_centralized, bbox_format: yxyx). VLM only, without WD14 fallback.')
+    return h('div', { className: 'pl-field' },
+      h('label', { className: 'pl-bbox-line' },
+        h('span', null, t('MOSS bbox（Layout JSON）', 'MOSS bbox (Layout JSON)')),
+        h('input', {
+          type: 'checkbox', role: 'switch', className: 'pl-switch', checked,
+          'aria-checked': checked, 'aria-description': hint, disabled: isBusy || wd14,
+          onChange: (e) => setDraft({ [key]: e.target.checked }),
+        }),
+        h('span', { 'aria-hidden': true }, checked ? t('开启', 'On') : t('关闭', 'Off'))),
+      h('div', { className: 'pl-muted' }, hint))
+  }
+
   // ── 渲染：① 生成 ────────────────────────────────────────────────────────
   const renderGen = () => h('div', { className: 'pl-card pl-stack' },
     h('h3', null, t('① 生成', '① Generate')),
@@ -902,6 +927,7 @@ function Composer({ ui }) {
         placeholder: t('例：my_oc, blue dress', 'e.g. my_oc, blue dress'),
         onChange: (e) => setDraft({ base: e.target.value }),
       })),
+    renderBboxSwitch('genBboxStyle'),
     h('div', { className: 'pl-row' },
       h('button', { type: 'button', className: 'pl-primary', disabled: isBusy, onClick: doGen }, t('生成提示词', 'Generate prompt')),
       isNibbles
@@ -1005,7 +1031,7 @@ function Composer({ ui }) {
   // ── 渲染：③ 反推 ────────────────────────────────────────────────────────
   const renderReverse = () => {
     const engine = d.engine === 'vlm' || d.engine === 'wd14' ? d.engine : 'auto'
-    const bboxChecked = !!d.bboxStyle && engine !== 'wd14' && isMoss
+    const bboxChecked = isMoss && d.revBboxStyle === true && engine !== 'wd14'
     const organize = d.organize !== false
     const pathEnabled = engine === 'wd14' && wd14Ready
     const vlmBits = []
@@ -1017,7 +1043,7 @@ function Composer({ ui }) {
     }
     return h('div', { className: 'pl-card pl-stack' },
       h('h3', null, t('③ 反推', '③ Reverse')),
-      h('div', { className: 'pl-muted' }, t('先用 API 多模态模型看图（懂构图/姿势/画风），拒答或失败才降级 WD14。已选图片仅保存在当前页面内存，按需发送，不写入磁盘或浏览器存储。', 'A multimodal API model reads the image first (composition / pose / style); only refusal or failure falls back to WD14. Selected images stay only in page memory, are sent on demand, and never touch disk or browser storage.')),
+      h('div', { className: 'pl-muted' }, t('普通反推的自动模式优先看图，失败时可降级到 WD14。已选图片仅保存在当前页面内存，按需发送，不写入磁盘或浏览器存储。', 'In Auto, ordinary reverse can fall back to WD14 if vision fails. Selected images stay in page memory and are sent only on demand, not saved to disk or browser storage.')),
       imagePicker('reverse', revImg, setRevImg, t('图片（优先本机上传）', 'Image (local upload preferred)')),
       h('div', { className: 'pl-field' },
         h('label', null, t('或者（NAS 上的路径，仅强制 WD14 可用）', 'Or (a path on the NAS; forced WD14 only)')),
@@ -1041,11 +1067,7 @@ function Composer({ ui }) {
         h('select', {
           value: ENGINES.some((e) => e[0] === engine) ? engine : 'auto',
           disabled: isBusy,
-          onChange: (e) => {
-            const v = e.target.value
-            if (v === 'wd14') setDraft({ engine: v, bboxStyle: false })
-            else setDraft({ engine: v })
-          },
+          onChange: (e) => setDraft({ engine: e.target.value }),
         }, ENGINES.map(([value, zh, en]) => h('option', { key: value, value }, t(zh, en))))),
       h('div', { className: 'pl-row' },
         h('button', {
@@ -1054,6 +1076,7 @@ function Composer({ ui }) {
           onClick: () => { if (typeof go === 'function') go('settings') },
         }, t('配置 VLM 服务', 'Configure VLM service'))),
       vlmBits.length ? h('div', { className: 'pl-muted' }, vlmBits.join(' · ')) : null,
+      renderBboxSwitch('revBboxStyle', engine === 'wd14'),
       h('div', { className: 'pl-row' },
         h('button', { type: 'button', className: 'pl-primary', disabled: isBusy, onClick: doReverse }, t('反推', 'Reverse')),
         h('label', { className: 'pl-check' },
@@ -1064,20 +1087,8 @@ function Composer({ ui }) {
             onChange: (e) => setDraft({ organize: e.target.checked }),
           }),
           ' ',
-          t('用 LLM 整理成目标族', 'Use LLM to organize into the target family'))),
-      isMoss
-        ? h('div', { className: 'pl-stack' },
-          h('label', { className: 'pl-check' },
-            h('input', {
-              type: 'checkbox',
-              checked: bboxChecked,
-              disabled: isBusy || engine === 'wd14',
-              onChange: (e) => setDraft({ bboxStyle: e.target.checked }),
-            }),
-            ' ',
-            t('MOSS bbox 分区写法（全局段 + 主体段 + [bbox:x1,y1,x2,y2] 区域段）', 'MOSS bbox regional style (global section + subject section + [bbox:x1,y1,x2,y2] region sections)')),
-          h('div', { className: 'pl-muted' }, t('仅 MOSS 族可用：按千分坐标分区写英文正文，不用 Layout JSON、不用权重和画师前缀。需要 VLM 看图；WD14 只出标签、没有坐标，选 WD14 时此项不可用。bbox 反推不套用普通长度提示。', 'MOSS only: write the English body in per-mille-coordinate regions without Layout JSON, weights or artist prefixes. A VLM is required; WD14 only outputs tags and no coordinates, so this option is unavailable when WD14 is selected. Bbox reverse does not apply the ordinary length notice.')))
-        : null,
+          bboxChecked ? t('格式有误时用原图重试一次', 'Retry once with the image on format errors')
+            : t('用 LLM 整理成目标族', 'Use LLM to organize into the target family'))),
       h('div', { className: 'pl-field' },
         h('label', null, t('额外要求（可选）', 'Extra requirements (optional)')),
         h('input', {
@@ -1097,7 +1108,7 @@ function Composer({ ui }) {
     return renderGen()
   }
 
-  // ── 布局：模式页签 → 模型族 → 左（输入优先：当前模式 / 画面设计 / 提示词柜 / 可折叠相机与高级）与右（结果）──
+  // ── 布局：模式页签 → 模型族 → 左（画面设计 / 提示词柜 / 可折叠相机与高级）与右（结果 → 当前模式输入）──
   return h('div', { className: 'pl-stack' },
     h('div', { className: 'pl-row pl-mode-tabs', role: 'tablist', 'aria-label': t('创作模式', 'Creation modes') }, MODE_TABS.map(([id, zh, en]) => {
       const active = activeTab === id
@@ -1114,11 +1125,11 @@ function Composer({ ui }) {
     renderFamilyCard(),
     h('div', { className: 'pl-layout' },
       h('div', { className: 'pl-stack' },
-        renderModeCard(),
         renderDesignCard(),
         renderCabinetCard(),
         renderCameraCard(),
         renderAdvancedCard()),
       h('div', { className: 'pl-stack' },
-        renderResultCard())))
+        renderResultCard(),
+        renderModeCard())))
 }

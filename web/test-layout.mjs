@@ -123,6 +123,34 @@ t('caption 散文 → null', () => {
   eq(normalizeLayoutOutput('1girl, solo'), null)
 })
 
+t('864×1536 全图框和偏置局部框：两种输入只换轴一次，正向仅含模型字段', () => {
+  const scene = { ...draft, width: 864, height: 1536, summary: { caption: 'A kite in the sky.' },
+    items: [{ label: 'object', caption: 'A wide expanse of sky.', bbox: [0, 0, 864, 1536] },
+      { label: 'object', caption: 'Soft watercolor washes.', bbox: [0, 0, 864, 1536] },
+      { label: 'object', caption: 'The red kite.', bbox: [500, 100, 800, 400] }] }
+  const opts = { bboxStyle: true, targetSize: '864x1536' }
+  const r = normalizeLayoutOutput(JSON.stringify(scene), opts)
+  const model = JSON.parse(r.positive)
+  assert.deepStrictEqual(Object.keys(model), ['summary', 'items', 'bbox_coord_space', 'bbox_format'])
+  eq(model.summary.canvas, 'single')
+  assert.deepStrictEqual(model.items.map(it => it.bbox), [[-768, -432, 768, 432], [-768, -432, 768, 432], [-668, 68, -368, 368]])
+  eq(normalizeLayoutOutput(r.positive, opts).positive, r.positive)
+  assert.throws(() => normalizeLayoutOutput(JSON.stringify(scene), { ...opts, targetSize: '1536x864' }), /画布/)
+})
+t('中心坐标不得混用坐标系、越界、退化、漏字段或带入草稿元数据', () => {
+  const model = JSON.parse(compileLayoutDraft(draft))
+  const normalize = change => normalizeLayoutOutput(JSON.stringify({ ...model, ...change }), { bboxStyle: true, size: '1536x1024' })
+  for (const change of [{ bbox_coord_space: 'abs' }, { bbox_format: 'xyxy' }, { summary: {} }, { items: [] }, { elements: [] },
+    { items: [{ ...model.items[0], label: 'other' }] }, { items: [{ label: 'text', caption: 'Hi', bbox: [0, 0, 32, 32] }] }]) {
+    assert.throws(() => normalize(change))
+  }
+  for (const bbox of [[-513, 0, 512, 300], [0, -769, 50, 0], [0, 0, 513, 10], [0, 0, 10, 769], [0, 0, 0, 1], [0, 0, 1.5, 1], [0, 0, 1]]) {
+    assert.throws(() => normalize({ items: [{ ...model.items[0], bbox }] }))
+  }
+  const result = JSON.parse(normalize({ width: 1536, height: 1024 }).positive)
+  assert.ok(!('width' in result) && !('height' in result))
+})
+
 console.log('======================================================================')
 console.log(` 结果: ${pass} 通过 / ${fail} 失败`)
 console.log('======================================================================')

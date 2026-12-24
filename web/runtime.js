@@ -5,6 +5,7 @@ import { searchCharacter, verifyAnchors, applyAnchorFix } from './character.js'
 import { detectRefusal, extractTagsFromVlm } from './vlm.js'
 import { imageMetadata } from './image-meta.js'
 import { qualityDirection } from './art-direction.js'
+import { bboxTargetSize } from './moss-bbox.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout } from './output.js'
@@ -81,7 +82,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
    *
    * @returns {object|null} measureLength 的结果，供接口回传
    */
-  function checkLengthAndRepeat(positive, family, notes, opts = {}) {
+  function checkLengthAndRepeat(positive, family, notes) {
     let len = null
     try {
       len = measureLength(positive, family, rules)
@@ -89,16 +90,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       return null
     }
     if (!len) return null
-    // MOSS bbox 分区写法本来就是细颗粒的长篇区域描述（社区规范 800–1000 词），长度告警不适用
-    if (opts.bboxStyle) {
-      const rep = len.repetition || {}
-      if (rep.top >= 3 || rep.ratio >= 30) {
-        notes.unshift(`⚠ 重复度偏高：有一句重复了 ${rep.top} 次${rep.sample ? `（"${rep.sample.slice(0, 40)}…"）` : ''}`
-          + `，近似重复 ${rep.nearPairs || 0} 对。实测重复会放大该概念的权重、压过其它描述`
-          + `（例如反复写 neon 会把服装染成荧光色），建议改写而不是复述。`)
-      }
-      return len
-    }
+    // measureLength 已将 MOSS Layout 识别为结构化数据，不套用散文预算与重复度。
     if (family.kind === 'Nibbles' && (len.over || len.warn)) {
       const threshold = len.over ? `，已超过 ${len.hardMax} token 告警线` : ''
       notes.unshift(`正文约 ${len.value} token${threshold}。Noob2 暂按 Anima 的长度预算，建议控制在 ${len.targetMax} token 以内。`)
@@ -126,7 +118,14 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     return (index < 0 ? text : text.slice(0, index)).trim()
   }
 
-  async function doComposeOnce(payload, signal, blend = []) {
+  // 部分端点直接返回 Layout 根对象；只在明确选择 bbox 时接管，仍须通过完整校验。
+  function readReply(text, bboxStyle) {
+    const parsed = extractJson(text)
+    if (bboxStyle && parsed?.summary && parsed.items && !('positive' in parsed)) return { positive: parsed }
+    return parsed
+  }
+
+  async function doComposeOnce(payload, signal, blend, opts) {
     signal?.throwIfAborted()
     const mode = ['gen', 'refine', 'iterate', 'reverse'].includes(payload.mode)
       ? payload.mode : 'gen'
@@ -134,9 +133,9 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     if (!f) throw new Error(`未知族：${payload.family}`)
 
     const st = styleFor(f, mode)
-    const sys = buildSystem(f, mode, rules, asString(payload.hardNote).trim())
+    const sys = buildSystem(f, mode, rules, asString(payload.hardNote).trim(), opts)
     // familyKind 让 buildUser 能判断「上一版形态是否合规」（如 tag+NL 族缺自然语言段）
-    let usr = buildUser({ ...payload, familyKind: asString(f.kind) }, mode)
+    let usr = buildUser({ ...payload, ...opts, familyKind: asString(f.kind) }, mode)
     let image
     let client = llm
     let chatOptions = {
@@ -194,7 +193,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       }
     }
 
-    const parsed = extractJson(r.text)
+    const parsed = readReply(r.text, opts.bboxStyle)
     const meta = {
       family: payload.family,
       familyLabel: asString(f.label) || payload.family,
@@ -251,7 +250,8 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     // 锚点核验：角色/作品标签拿去 Danbooru 查存在性与类别，
     // 能确定性修正的（语序反了、缺 _(series) 后缀）直接改正文，其余写进备注。
     let anchors = []
-    if (payload.verifyAnchors !== false) {
+    // 标签修正不能在结构化结果上做整串替换，否则会改动文字项或触发词。
+    if (!opts.bboxStyle && payload.verifyAnchors !== false) {
       try {
         const v = await verifyAnchors(deps, {
           character: parsed.characterTag,
@@ -357,15 +357,14 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
    * 用 VLM 直接看图，输出目标族的提示词。
    * 返回 { ok, positive, tags, notes, ms, model, refusal }
    */
-  async function reverseByVlm(payload, f, blend = []) {
-    const img = await loadImageForVlm(payload)
+  async function reverseByVlm(payload, f, blend, layout) {
+    const img = layout?.image || await loadImageForVlm(payload)
     const vcfg = (config.vlm) || {}
     const active = resolveVlmSettings()
     const model = asString(payload.vlmModel) || active.defaultModel || (active.useTextService ? payload.model : '')
     const reasoningEffort = payload.vlmReasoningEffort ?? active.reasoningEffort ?? 'auto'
-    // MOSS bbox 分区写法：只在 MOSS 族（NL+layout）的反推里生效
-    const bboxStyle = payload.bboxStyle === true && f.kind === 'NL+layout'
-    const allowLayout = !bboxStyle && f.kind === 'NL+layout' && wantsLayout(payload)
+    const bboxStyle = !!layout
+    const allowLayout = bboxStyle || (f.kind === 'NL+layout' && wantsLayout(payload))
 
     // 提示词：要求它「只输出提示词」，不要解释；并明确这是本地出图用的技术输入
     const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle, allowLayout })
@@ -373,7 +372,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       '请直接观察这张图片，输出符合上述目标模型族规范的提示词。',
       '要求：',
       '1. 只输出 JSON（格式见上），不要任何解释、不要 markdown 代码块。',
-      repairInstruction(f, [], { bboxStyle, allowLayout, mode: 'reverse' }),
+      repairInstruction(f, layout?.issues || [], { bboxStyle, allowLayout, mode: 'reverse', targetSize: layout?.targetSize }),
       qualityDirection({ familyKind: f.kind, bboxStyle, allowLayout }, 'reverse'),
       ...(asString(payload.hardNote).trim() ? [`用户硬约束：${asString(payload.hardNote).trim()}`] : []),
       ...(asString(payload.note).trim() ? [`补充要求：${asString(payload.note).trim()}`] : []),
@@ -400,21 +399,23 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     // 先看是不是拒答（拒答时通常不是 JSON，或是 JSON 但内容在回避）
     const refusal = detectRefusal(r.text, { minChars: 12, minTags: 3 })
 
-    const parsed = extractJson(r.text)
-    if (parsed && fieldText(parsed.positive).trim()) {
+    const parsed = readReply(r.text, bboxStyle)
+    const candidate = fieldText(parsed?.positive).trim() || (bboxStyle && !refusal.refused
+      ? salvageField(r.text, 'positive') || r.text : '')
+    if (candidate) {
       // 即便解析出 JSON，也要检查 positive 本身有没有拒答话术
-      const inner = detectRefusal(fieldText(parsed.positive), { minChars: 12, minTags: 3 })
+      const inner = detectRefusal(candidate, { minChars: 12, minTags: 3 })
       if (inner.refused) {
         return { ok: false, refusal: { ...inner, reason: 'positive-' + inner.reason }, ms, model, raw: r.text }
       }
       return {
         ok: true,
-        positive: finalizeText(fieldText(parsed.positive), f, rules),
-        tags: fieldText(parsed.positive),
-        notes: Array.isArray(parsed.notes) ? parsed.notes.slice(0, 4).map(asString) : [],
-        characterTag: asString(parsed.characterTag),
-        copyrightTag: asString(parsed.copyrightTag),
-        params: parsed.params || f.params || {},
+        positive: finalizeText(candidate, f, rules),
+        tags: bboxStyle ? '' : candidate,
+        notes: Array.isArray(parsed?.notes) ? parsed.notes.slice(0, 4).map(asString) : [],
+        characterTag: asString(parsed?.characterTag),
+        copyrightTag: asString(parsed?.copyrightTag),
+        params: parsed?.params || f.params || {},
         bboxStyle,
         ms, model, raw: r.text, refusal: { refused: false },
       }
@@ -437,7 +438,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     return { ok: false, refusal: { refused: true, reason: 'unparseable', matched: r.text.slice(0, 80) }, ms, model, raw: r.text }
   }
 
-  async function doReverseOnce(payload, blend = []) {
+  async function doReverseOnce(payload, blend, layout) {
     const f = familyOf(payload.family)
     if (!f) throw new Error(`未知族：${payload.family}`)
 
@@ -445,8 +446,6 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const notes = []
     let vlmResult = null
     let vlmTried = false
-    // MOSS bbox 分区写法只对 MOSS 族（NL+layout）的反推生效
-    const bboxRequested = payload.bboxStyle === true && f.kind === 'NL+layout'
 
     // ── 阶段 1：VLM 优先 ──
     // payload.engine: 'auto'(默认，先 VLM 后 WD14) | 'vlm' | 'wd14'
@@ -457,18 +456,17 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     if (wantVlm) {
       vlmTried = true
       try {
-        vlmResult = await reverseByVlm(payload, f, blend)
+        vlmResult = await reverseByVlm(payload, f, blend, layout)
         if (vlmResult.ok) {
           if (vlmResult.notes && vlmResult.notes.length) notes.push(...vlmResult.notes)
 
           let final = vlmResult.positive
           // VLM 只给了标签/句子 → 走 LLM 整理成目标族
-          if (!final && (vlmResult.tags || vlmResult.sentences)) {
-            if (bboxRequested) notes.push('VLM 未按 JSON 输出，缺少坐标，本次未按 bbox 分区写法，改按普通 MOSS 描述整理')
+          if (!layout && !final && (vlmResult.tags || vlmResult.sentences)) {
             const org = await organizeWithLlm({
               family: f, tags: vlmResult.tags, sentences: vlmResult.sentences,
               note: payload.note, hardNote: payload.hardNote, model: payload.model,
-              reasoningEffort: payload.reasoningEffort, allowLayout: !bboxRequested && wantsLayout(payload), blend,
+              reasoningEffort: payload.reasoningEffort, allowLayout: wantsLayout(payload), blend,
             })
             final = org.positive
             notes.push(...org.notes)
@@ -488,7 +486,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
             llmUsed: true,
             bboxStyle: vlmResult.bboxStyle === true,
             notes,
-            length: checkLengthAndRepeat(final, f, notes, { bboxStyle: vlmResult.bboxStyle === true }),
+            length: checkLengthAndRepeat(final, f, notes),
             family: payload.family,
             familyLabel: asString(f.label),
           }
@@ -503,6 +501,9 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       }
     }
 
+    if (layout) {
+      throw Object.assign(new Error('VLM 未能完成 MOSS Layout 反推。请检查视觉模型后重试，或关闭 bbox 使用普通反推；WD14 不提供坐标。'), { status: 502 })
+    }
     if (vlmTried && (engine === 'vlm' || vcfg.fallbackToWd14 === false)) {
       throw Object.assign(new Error('VLM 反推失败（当前配置不允许降级）：'
         + notes.join('；')), { status: 502 })
@@ -510,7 +511,6 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
 
     // ── 阶段 2：WD14 兜底 ──
     if (vlmTried) notes.push('已降级 WD14')
-    if (bboxRequested) notes.push('WD14 只出标签、没有坐标，本次未按 bbox 分区写法，按普通 MOSS 描述输出')
     const wd = await callWd14({
       ...(payload.path ? { path: payload.path } : {}),
       ...(payload.imageB64 ? { imageB64: payload.imageB64 } : {}),
@@ -526,7 +526,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       const org = await organizeWithLlm({
         family: f, tags: base.tags, note: payload.note,
         hardNote: payload.hardNote, model: payload.model,
-        reasoningEffort: payload.reasoningEffort, allowLayout: !bboxRequested && wantsLayout(payload), blend,
+        reasoningEffort: payload.reasoningEffort, allowLayout: wantsLayout(payload), blend,
       })
       if (org.positive) { final = org.positive; llmUsed = true }
       notes.push(...org.notes)
@@ -554,18 +554,17 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
   }
 
   /** 用 LLM 把标签/描述整理成目标族提示词。 */
-  async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, bboxStyle = false, allowLayout = false, blend = [] }) {
+  async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, allowLayout = false, blend = [] }) {
     const notes = []
     try {
-      const bbox = bboxStyle === true && family.kind === 'NL+layout'
-      const layoutAllowed = !bbox && allowLayout === true && family.kind === 'NL+layout'
-      let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, bboxStyle: bbox, allowLayout: layoutAllowed }, 'reverse')
+      const layoutAllowed = allowLayout === true && family.kind === 'NL+layout'
+      let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, allowLayout: layoutAllowed }, 'reverse')
       if (blend.length) {
         usr += '\n\n【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n'
           + JSON.stringify(blend)
       }
       const r = await llm.chat({
-        system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { bboxStyle: bbox, allowLayout: layoutAllowed }),
+        system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { allowLayout: layoutAllowed }),
         user: usr,
         model,
         reasoningEffort,
@@ -593,18 +592,20 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
   // Validate the completed output, including salvage and reverse paths.
   function finishResult(result, family, retried = false, payload = {}, repairAttempts = retried ? 1 : 0, prefixes = []) {
     result.notes = Array.isArray(result.notes) ? result.notes : []
-    // MOSS bbox 分区写法（只在 MOSS 族反推里生效）的验收与长度告警都走单独口径
     const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
-    const allowLayout = payload.mode !== 'reverse' || (!bboxStyle && wantsLayout(payload))
-    const opts = { bboxStyle, allowLayout, mode: payload.mode }
-    try { if (!bboxStyle && allowLayout) compileResultLayout(result, family) } catch (e) { throw Object.assign(e, { status: 502 }) }
+    const allowLayout = bboxStyle || payload.mode !== 'reverse' || wantsLayout(payload)
+    const opts = { bboxStyle, allowLayout, mode: payload.mode, targetSize: bboxStyle ? payload.targetSize : '' }
+    // 先编译，再写入 summary.caption；绝不在 JSON 外拼接提示词柜前缀。
+    try { if (allowLayout) compileResultLayout(result, family, opts) } catch (e) { throw Object.assign(e, { status: 502 }) }
+    if (family?.kind === 'NL+layout') result.bboxStyle = bboxStyle
     if (prefixes.length && !validateOutput(result.positive, family, result.params, opts).unusable) {
       result.positive = prependEntries(result.positive, prefixes, family)
-      result.length = measureLength(result.positive, family, rules)
-      if (!bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
     }
+    if (prefixes.length || result.layout) result.length = measureLength(result.positive, family, rules)
+    if (prefixes.length && !bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
     result.validation = { ...validateOutput(result.positive, family, result.params, opts), retried }
     result.quality = { ...reviewPrompt(result, family, payload), retried, repairAttempts }
+    if (bboxStyle && !result.validation.valid) throw Object.assign(new Error('MOSS Layout 校验失败：' + result.validation.issues.join('；')), { status: 502 })
     if (result.validation.unusable) throw Object.assign(new Error('模型未返回可用提示词'), { status: 502 })
     const budget = result.quality.budget
     if (budget?.enforced && result.length) {
@@ -624,18 +625,20 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
 
   async function doCompose(payload) {
     const mode = validateTask(payload)
-    if (payload.bboxStyle === true) throw inputError('bboxStyle 仅适用于 MOSS 反推')
+    const family = familyOf(payload.family)
+    const bboxStyle = payload.bboxStyle === true
+    if (bboxStyle && (mode !== 'gen' || family?.kind !== 'NL+layout')) throw inputError('生成接口的 bboxStyle 仅适用于 MOSS 生成')
+    const opts = { mode, bboxStyle, targetSize: bboxStyle ? bboxTargetSize(payload) : '', allowLayout: mode !== 'reverse' || wantsLayout(payload) }
     const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, mode)
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
-    const family = familyOf(payload.family)
-    let result = await doComposeOnce(payload, signal, blend)
+    let result = await doComposeOnce(payload, signal, blend, opts)
     const first = result
     let repairAttempts = 0
     let stalled = 0
     while (true) {
       signal?.throwIfAborted()
-      const validation = validateOutput(result.positive, family, result.params)
+      const validation = validateOutput(result.positive, family, result.params, opts)
       const quality = reviewPrompt(result, family, payload)
       if (validation.valid && quality.valid) break
       // Ordinary format/quality gets one correction; iteration keeps repacking until it fits.
@@ -646,12 +649,12 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       repairAttempts++
       const targetRatio = Math.max(0.35, 0.9 - (repairAttempts - 1) * 0.1 - stalled * 0.05)
       try {
-        const repair = repairInstruction(family, [...validation.issues, ...quality.issues])
+        const repair = repairInstruction(family, [...validation.issues, ...quality.issues], opts)
           + '\n【待修正候选】' + JSON.stringify({ positive: result.positive })
           + (quality.budget?.enforced ? `\n【完整重组验收】第 ${repairAttempts} 次重组，当前约 ${quality.approximateTokens} token。保留上一版全部画面事实、本轮反馈、触发词和引用文字；标签与正文共计 ≤ ${quality.budget.maxTokens} 个应用估算 token，英文优先约 ${Math.floor(quality.budget.maxTokens * targetRatio / 1.45)} 词。重新写一份自洽最终状态，移除旧错误表达与同义重复，不追加补丁，不机械截断，不改采样参数。` : '')
           + (quality.budget?.enforced ? '\n反馈重点保护的细节沿用原文具体称谓，不能将其泛化；核对数量、形状、接触和相对位置，先省通用修饰，不改物件或文字落位、不补新视线。' : '')
           + (overBudget && repairAttempts > 1 ? '\n【切换重组策略】前轮仍超预算，不能只沿用长句骨架换几个词。先在内部整合主体、动作接触、服装、构图和光影的最终事实，再从头组织简洁正文；将同一物件的属性并入同一处，标签与正文不重复整套清单，省去通用修饰，用紧凑分句承载不同细节。超限只说明本轮仍需优化，继续重写到预算内。' : '')
-        const corrected = await doComposeOnce({ ...payload, formatRepair: repair, hardNote: [payload.hardNote, repair].filter(Boolean).join('\n') }, signal, blend)
+        const corrected = await doComposeOnce({ ...payload, formatRepair: repair, hardNote: [payload.hardNote, repair].filter(Boolean).join('\n') }, signal, blend, opts)
         signal?.throwIfAborted()
         corrected.llmMs += result.llmMs || 0
         if (quality.budget?.enforced) corrected.params = first.params
@@ -670,7 +673,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
         break
       }
     }
-    const finished = finishResult(result, family, repairAttempts > 0, payload, repairAttempts, prefixes)
+    const finished = finishResult(result, family, repairAttempts > 0, { ...payload, ...opts }, repairAttempts, prefixes)
     if (finished.quality.budget?.enforced) {
       const before = Math.max(measureLength(payload.positive, family)?.value || 0, first.length?.value || 0)
       if (before > finished.quality.budget.maxTokens) finished.notes.unshift(`已按迭代预算重组正文：约 ${before} → ${finished.length.value} token，上限 ${finished.quality.budget.maxTokens}；保留原设定与本轮修改。`)
@@ -689,22 +692,30 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, 'reverse')
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
-    const result = await doReverseOnce(payload, blend)
-    const bboxStyle = result.bboxStyle === true && family?.kind === 'NL+layout'
-    const allowLayout = !bboxStyle && family?.kind === 'NL+layout' && wantsLayout(payload)
-    const validationOpts = { bboxStyle, allowLayout, mode: 'reverse' }
+    const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
+    const allowLayout = bboxStyle || (family?.kind === 'NL+layout' && wantsLayout(payload))
+    if (bboxStyle && config.vlm?.enabled === false) throw inputError('MOSS bbox 需要 VLM，请先启用视觉模型或关闭 bbox')
+    // 坐标修正必须用同一幅图，不让纯文本模型从标签猜位置，也不二次读取路径或 URL。
+    const image = bboxStyle ? await loadImageForVlm(payload) : null
+    const layout = image ? { image, targetSize: bboxTargetSize(payload, image.meta) } : null
+    const validationOpts = { bboxStyle, allowLayout, mode: 'reverse', targetSize: layout?.targetSize }
+    let result = await doReverseOnce(payload, blend, layout)
     const validation = validateOutput(result.positive, family, result.params, validationOpts)
-    let retried = false
-    if (!validation.valid && payload.organize !== false) {
-      retried = true
+    const retried = !validation.valid && payload.organize !== false
+    if (retried && layout) {
+      signal?.throwIfAborted()
+      const firstMs = result.vlmMs
+      result = await doReverseOnce(payload, blend, { ...layout, issues: validation.issues })
+      result.vlmMs += firstMs
+    } else if (retried) {
       const correction = await organizeWithLlm({ family, tags: result.tags || '', sentences: result.positive || '',
         note: payload.note, hardNote: [payload.hardNote, repairInstruction(family, validation.issues, validationOpts)].filter(Boolean).join('\n'),
-        model: payload.model, reasoningEffort: payload.reasoningEffort, bboxStyle, allowLayout, blend })
+        model: payload.model, reasoningEffort: payload.reasoningEffort, allowLayout, blend })
       if (correction.positive) result.positive = correction.positive
       result.notes.push(...correction.notes)
-      result.length = checkLengthAndRepeat(result.positive, family, result.notes, { bboxStyle })
+      result.length = checkLengthAndRepeat(result.positive, family, result.notes)
     }
-    return finishResult(result, family, retried, { ...payload, mode: 'reverse', bboxStyle, allowLayout }, retried ? 1 : 0, prefixes)
+    return finishResult(result, family, retried, { ...payload, ...validationOpts }, retried ? 1 : 0, prefixes)
   }
 
   /** 把各族风格档整理成「预设」视图。 */

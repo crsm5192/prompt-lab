@@ -19,12 +19,12 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const GOOD_ANIMA = '1girl, solo, white shirt,\nThe woman reads an open book by the window. Warm sunlight falls across the quiet room.'
 
-const MOSS_BBOX = [
-  'A digital illustration in a 3:4 vertical frame at eye level. The silver-haired librarian sits behind the desk while the bright window on the left forms the strongest mass. Palette: warm amber #C98F4B at 35%, deep walnut #4A3324 at 25%, cream #F2E8D5 at 15%, muted teal #3F6B66 at 12%, shadow grey #6E6A63 at 8%, pale gold #E7C873 at 5%. Light falls from the upper-left window; soft paper grain; the frame edges stay quiet.',
-  'librarian, seated, round glasses, turning a page. A single silver-haired woman sits behind the desk, her right hand turning the page of an open book.',
-  '[bbox:330,180,760,880] The librarian fills the right half of the frame, her left cheek catching the light;',
-  '[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;',
-].join('\n\n')
+const MOSS_BBOX = {
+  width: 864, height: 1536, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+  summary: { caption: 'An illustrated library.', canvas: 'single' },
+  items: [{ label: 'object', caption: 'Vaulted ceilings and warm light.', bbox: [0, 0, 864, 1536] },
+    { label: 'character', caption: 'A librarian in a cream dress.', bbox: [200, 288, 680, 1400] }],
+}
 
 const MOSS_PLAIN = 'A silver-haired librarian in a long cream dress sits behind a wooden desk, turning the page of an open book. Warm window lighting falls across her hands and the book, with the tall walnut shelves softly blurred in the background.'
 
@@ -350,6 +350,15 @@ test('client manifest names providers, factory declares services and uses the co
   assert.match(client, /ctx\.slots\.inject\('conversation\.view'/)
   assert.match(client, /rpc\.call\('\/prompt-lab', 'invoke', args, sig\)/)
   assert.match(client, /\.pl-root button\.pl-tab\b/)
+  assert.match(client, /renderResultCard\(\),\s+renderModeCard\(\)/)
+  assert.match(client, /renderBboxSwitch\('genBboxStyle'\)/)
+  assert.match(client, /renderBboxSwitch\('revBboxStyle', engine === 'wd14'\)/)
+  assert.match(client, /role: 'switch'/)
+  assert.match(client, /genBboxStyle: false/)
+  assert.match(client, /revBboxStyle: false/)
+  assert.match(client, /delete draft\.bboxStyle/)
+  assert.doesNotMatch(client, /\bd\.bboxStyle\b/)
+  assert.doesNotMatch(client, /MOSS bbox 分区写法/)
   assert.doesNotMatch(client, /require\(['"]@deepseek-ai\/dsh-client-/)
 })
 
@@ -716,17 +725,33 @@ test('probe reports local LLM, VLM and WD14 health with booru/viking disabled', 
   assert.ok(Array.isArray(probe.viking))
 })
 
-test('MOSS reverse supports bbox region style through the configured VLM and image payload', { timeout: 20000 }, async (t) => {
+test('MOSS generation and reverse share the same validated bbox Layout through DSH RPC', { timeout: 20000 }, async (t) => {
   const f = await fixture(t)
   const key = await configureModels(f)
-  const b64 = pngB64(64, 96)
+  const b64 = pngB64(864, 1536)
+  const gen = { family: 'moss', mode: 'gen', brief: 'A library, canvas 864x1536.', verifyAnchors: false }
+  f.mock.state.replies.push({ positive: MOSS_BBOX })
+  const generated = ok(await f.call('compose', { ...gen, bboxStyle: true }), 'moss bbox generation')
+  assert.equal(generated.bboxStyle, true)
+  assert.equal(generated.validation.valid, true)
+  assert.equal(generated.params.size, '864x1536')
+  const layout = JSON.parse(generated.positive)
+  assert.equal(layout.bbox_coord_space, 'abs_centralized')
+  assert.equal(layout.bbox_format, 'yxyx')
+  assert.deepEqual(layout.items.map(i => i.bbox), [[-768, -432, 768, 432], [-480, -232, 632, 248]])
+  assert.ok(!('width' in layout) && !('height' in layout))
+  assert.match(f.mock.state.requests.at(-1).body.messages[0].content, /MOSS bbox · Layout JSON/)
+  f.mock.state.replies.push({ positive: MOSS_PLAIN })
+  const plainGen = ok(await f.call('compose', gen), 'moss plain generation')
+  assert.equal(plainGen.positive, MOSS_PLAIN)
+  assert.equal(plainGen.bboxStyle, false)
 
   f.mock.state.replies.push({ positive: MOSS_BBOX, params: {}, notes: [] })
   const styled = ok(await f.call('reverse', { family: 'moss', engine: 'vlm', imageB64: b64, bboxStyle: true }), 'moss bbox reverse')
   assert.equal(styled.engine, 'vlm')
   assert.equal(styled.bboxStyle, true)
   assert.equal(styled.validation.valid, true)
-  assert.equal(styled.positive, MOSS_BBOX)
+  assert.equal(styled.positive, generated.positive)
   assert.equal(styled.vlmModel, 'vlm-model')
 
   const req = f.mock.state.requests.at(-1)
@@ -738,14 +763,15 @@ test('MOSS reverse supports bbox region style through the configured VLM and ima
   const imagePart = content.find((part) => part.type === 'image_url')
   assert.ok(imagePart)
   assert.equal(imagePart.image_url.url, 'data:image/png;base64,' + b64)
-  assert.ok(req.body.messages[0].content.includes('bbox 分区写法'))
+  assert.match(req.body.messages[0].content, /MOSS bbox · Layout JSON/)
+  assert.match(content.find(p => p.type === 'text').text, /画布固定为 864x1536/)
 
   f.mock.state.replies.push({ positive: MOSS_PLAIN, params: {}, notes: [] })
   const plain = ok(await f.call('reverse', { family: 'moss', engine: 'vlm', imageB64: b64 }), 'moss plain reverse')
   assert.equal(plain.bboxStyle, false)
   assert.equal(plain.validation.valid, true)
   assert.equal(plain.positive, MOSS_PLAIN)
-  assert.equal(f.mock.state.requests.at(-1).body.messages[0].content.includes('bbox 分区写法'), false)
+  assert.doesNotMatch(f.mock.state.requests.at(-1).body.messages[0].content, /MOSS bbox · Layout JSON/)
 
   f.mock.state.replies.push({ positive: GOOD_ANIMA, params: {}, notes: [] })
   const anima = ok(await f.call('reverse', { family: 'anima', engine: 'vlm', imageB64: b64, bboxStyle: true }), 'anima reverse')

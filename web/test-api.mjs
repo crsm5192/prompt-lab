@@ -22,6 +22,13 @@ const png = (width, height) => {
   head.writeUInt32BE(width, 16); head.writeUInt32BE(height, 20)
   return head.toString('base64')
 }
+const lossyWebp = (width, height) => {
+  const bytes = Buffer.alloc(30)
+  bytes.write('RIFF', 0, 'ascii'); bytes.writeUInt32LE(22, 4)
+  bytes.write('WEBP', 8, 'ascii'); bytes.write('VP8 ', 12, 'ascii'); bytes.writeUInt32LE(10, 16)
+  bytes.set([0x9d, 0x01, 0x2a], 23); bytes.writeUInt16LE(width, 26); bytes.writeUInt16LE(height, 28)
+  return bytes.toString('base64')
+}
 
 async function fixture(fallbackToWd14 = true, corruptRules = false, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-lab-api-'))
@@ -426,20 +433,36 @@ test('VLM timeout is configurable per install and applied to image calls', async
   } finally { await f.close() }
 })
 
+// 服务端在 response.close 时写结束事件，客户端取得响应体并不保证该事件已写完。
+async function waitForFinishedLog(dir, requestId) {
+  assert.ok(requestId, 'missing request ID')
+  const { readdirSync } = await import('node:fs')
+  const deadline = performance.now() + 2000
+  do {
+    const rows = readdirSync(dir).flatMap(name => {
+      const data = readFileSync(join(dir, name), 'utf8')
+      return data.slice(0, data.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(JSON.parse)
+    })
+    const finished = rows.find(row => row.requestId === requestId && row.event === 'request_finished')
+    if (finished) return { rows, finished }
+    await new Promise(resolve => setTimeout(resolve, 10))
+  } while (performance.now() < deadline)
+  assert.fail(`request_finished missing after 2s: ${requestId}`)
+}
+
 test('image telemetry records engine, byte size and dimensions without logging image content', async () => {
   const f = await fixture()
   const imageB64 = png(1344, 896)
   try {
     f.state.replies.push({ positive: good })
-    assert.equal((await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64, imageMeta: { imageResized: true } })).status, 200)
-    const { readdirSync } = await import('node:fs')
-    const rows = readdirSync(f.logDir).flatMap(name => readFileSync(join(f.logDir, name), 'utf8').trim().split('\n').map(JSON.parse))
-    const finished = rows.filter(row => row.event === 'request_finished').at(-1)
+    const vlm = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', imageB64, imageMeta: { imageResized: true } })
+    assert.equal(vlm.status, 200)
+    const { rows, finished } = await waitForFinishedLog(f.logDir, vlm.requestId)
     assert.equal(finished.engine, 'vlm')
     assert.equal(finished.imageWidth, 1344)
     assert.equal(finished.imageHeight, 896)
     assert.equal(finished.imageBytes, Math.floor(imageB64.length * 3 / 4))
-    const call = rows.filter(row => row.event === 'model_call').at(-1)
+    const call = rows.filter(row => row.requestId === vlm.requestId && row.event === 'model_call').at(-1)
     assert.equal(call.input, 'image')
     assert.equal(call.imageWidth, 1344)
     assert.equal(call.imageHeight, 896)
@@ -447,10 +470,26 @@ test('image telemetry records engine, byte size and dimensions without logging i
     assert.equal(rows.some(row => JSON.stringify(row).includes(imageB64.slice(0, 32))), false)
     const wd14 = await f.api('/api/reverse', { family: 'anima', engine: 'wd14', organize: false, imageB64 })
     assert.equal(wd14.status, 200)
-    const wd14Row = readdirSync(f.logDir).flatMap(name => readFileSync(join(f.logDir, name), 'utf8').trim().split('\n').map(JSON.parse))
-      .filter(row => row.event === 'request_finished').at(-1)
+    const { finished: wd14Row } = await waitForFinishedLog(f.logDir, wd14.requestId)
     assert.equal(wd14Row.engine, 'wd14')
     assert.equal(wd14Row.imageWidth, 1344)
+  } finally { await f.close() }
+})
+
+test('bbox reverse retains original dimensions for lossy VP8 WebP input', async () => {
+  const f = await fixture()
+  const imageB64 = lossyWebp(864, 1536)
+  const imageMeta = (await import('./image-meta.js')).imageMetadata(imageB64)
+  assert.equal(imageMeta.imageWidth, 864)
+  assert.equal(imageMeta.imageHeight, 1536)
+  const draft = { bbox_coord_space: 'abs', bbox_format: 'xyxy',
+    summary: { caption: 'A library.' }, items: [{ label: 'object', caption: 'A book.', bbox: [0, 0, 864, 1536] }] }
+  try {
+    f.state.replies.push({ positive: draft, params: {}, notes: [] })
+    const result = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64, bboxStyle: true })
+    assert.equal(result.status, 200)
+    assert.equal(result.body.params.size, '864x1536')
+    assert.deepEqual(JSON.parse(result.body.positive).items[0].bbox, [-768, -432, 768, 432])
   } finally { await f.close() }
 })
 
@@ -477,9 +516,8 @@ test('failed model calls share the UI request ID without recording arbitrary req
     const r = await f.api('/api/compose', { family: 'generic', brief: 'private-scene-marker' })
     assert.equal(r.body.requestId, r.requestId)
     assert.match(r.requestId, /^[\da-f-]{36}$/)
-    const { readdirSync } = await import('node:fs')
-    const rows = readdirSync(f.logDir).flatMap(name => readFileSync(join(f.logDir, name), 'utf8').trim().split('\n').map(JSON.parse))
-      .filter(row => row.requestId === r.requestId)
+    const log = await waitForFinishedLog(f.logDir, r.requestId)
+    const rows = log.rows.filter(row => row.requestId === r.requestId)
     assert.deepEqual(rows.map(row => row.event), ['request_started', 'model_call', 'request_finished'])
     assert.equal(rows[1].status, 429)
     assert.equal(rows[2].error, 'gateway_http')
@@ -585,7 +623,77 @@ test('cabinet entries persist and ordered prefixes coexist with blended directio
   } finally { await f.close() }
 })
 
-test('MOSS reverse can use the bbox region style with VLM and cabinet entries', async () => {
+const bboxDraft = {
+  width: 864, height: 1536, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+  summary: { caption: 'A watercolor poster for a winter market.', canvas: 'single' },
+  items: [
+    { label: 'object', caption: 'Blue sky and a snowy square.', bbox: [0, 0, 864, 1536] },
+    { label: 'text', caption: 'A short title.', text: '冬日集市', bbox: [32, 80, 832, 240] },
+  ],
+}
+
+function assertBboxReply(res) {
+  assert.equal(res.status, 200)
+  assert.equal(res.body.bboxStyle, true)
+  assert.equal(res.body.validation.valid, true)
+  assert.equal(res.body.params.size, '864x1536')
+  assert.equal(res.body.quality.budget, null)
+  const result = JSON.parse(res.body.positive)
+  assert.equal(JSON.stringify(result), res.body.positive)
+  assert.deepEqual(Object.keys(result), ['summary', 'items', 'bbox_coord_space', 'bbox_format'])
+  assert.equal(result.bbox_coord_space, 'abs_centralized')
+  assert.equal(result.bbox_format, 'yxyx')
+  assert.equal(result.summary.canvas, 'single')
+  assert.deepEqual(result.items.map(it => it.bbox), [[-768, -432, 768, 432], [-688, -400, -528, 400]])
+  assert.equal(result.items[1].text, '冬日集市')
+  return result
+}
+
+test('MOSS generation enforces the selected JSON format including repairs, plain and cabinet paths', async () => {
+  const f = await fixture()
+  try {
+    const api = body => f.api('/api/compose', { family: 'moss', brief: 'A watercolor poster, canvas 864x1536.', verifyAnchors: false, ...body })
+    const prefix = (await f.api('/api/cabinet', { action: 'create', name: 'Ink', mode: 'prefix', text: '@INK_STYLE' })).body.items[0]
+    const opts = { mode: 'gen', bboxStyle: true, cabinetSelection: [{ id: prefix.id, mode: 'prefix' }] }
+    f.state.replies.push({ positive: bboxDraft })
+    const styled = await api(opts)
+    const result = assertBboxReply(styled)
+    assert.equal(result.summary.caption, '@INK_STYLE, ' + bboxDraft.summary.caption)
+    assert.equal(styled.body.validation.retried, false)
+    const messages = f.state.requests.at(-1).messages
+    assert.match(messages[0].content, /本次形态：MOSS bbox · Layout JSON/)
+    assert.match(messages[1].content, /画布固定为 864x1536/)
+    assert.doesNotMatch(messages[1].content, /区域段|千分坐标分区/)
+
+    const prose = 'A watercolor winter market fills the cobbled square under a clear blue sky.'
+    f.state.replies.push({ positive: prose }, { positive: JSON.stringify(bboxDraft) })
+    const corrected = await api({ bboxStyle: true })
+    const model = assertBboxReply(corrected)
+    assert.equal(corrected.body.validation.retried, true)
+    assert.match(f.state.requests.at(-1).messages[1].content, /必须输出包含 summary/)
+    f.state.replies.push(model)
+    assert.deepEqual(assertBboxReply(await api({ bboxStyle: true })), model)
+
+    const bad = { positive: { ...bboxDraft, items: [] } }
+    f.state.replies.push(bad, bad)
+    const failed = await api(opts)
+    assert.equal(failed.status, 502)
+    assert.match(failed.body.error, /items/)
+    f.state.replies.push({ positive: prose })
+    const plain = await api({ mode: 'gen' })
+    assert.equal(plain.status, 200)
+    assert.equal(plain.body.positive, prose)
+    assert.equal(plain.body.bboxStyle, false)
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox/)
+    const calls = f.state.chatCalls
+    for (const invalid of [{ bboxStyle: 'yes' }, { family: 'anima' }, { mode: 'refine', source: 'a cup' }, { mode: 'iterate', positive: prose, feedback: 'more blue' }]) {
+      assert.equal((await api({ bboxStyle: true, ...invalid })).status, 400)
+    }
+    assert.equal(f.state.chatCalls, calls)
+  } finally { await f.close() }
+})
+
+test('MOSS reverse uses the same bbox Layout with VLM, image-based repairs and cabinet entries', async () => {
   const f = await fixture()
   try {
     const prose = [
@@ -595,22 +703,23 @@ test('MOSS reverse can use the bbox region style with VLM and cabinet entries', 
       '[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;',
     ].join('\n\n')
     const lastText = () => f.state.requests.at(-1).messages[1].content.find((part) => part.type === 'text').text
-    f.state.replies.push({ positive: prose, params: {}, notes: [] })
-    const styled = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: true })
-    assert.equal(styled.status, 200)
-    assert.equal(styled.body.bboxStyle, true)
-    assert.equal(styled.body.validation.valid, true)
-    assert.equal(styled.body.positive, prose)
-    assert.match(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox 分区写法/)
-    assert.match(lastText(), /【MOSS bbox 分区写法/)
-    assert.match(lastText(), /0 ≤ x1 < x2 ≤ 1000/)
+    const imageB64 = png(864, 1536)
+    const opts = { family: 'moss', engine: 'vlm', imageB64, bboxStyle: true }
+    f.state.replies.push({ positive: bboxDraft, params: {}, notes: [] })
+    const styled = await f.api('/api/reverse', opts)
+    const model = assertBboxReply(styled)
+    assert.equal(styled.body.engine, 'vlm')
+    assert.match(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox · Layout JSON/)
+    assert.match(lastText(), /画布固定为 864x1536/)
+    assert.match(lastText(), /按图中实际可见的位置/)
+    assert.doesNotMatch(lastText(), /区域段|0 ≤ x1 < x2 ≤ 1000/)
 
     f.state.replies.push({ positive: 'A silver-haired librarian in a long cream dress sits behind a wooden desk, turning the page of an open book. Warm window lighting falls across her hands and the book, with the tall walnut shelves softly blurred in the background.', params: {}, notes: [] })
     const plain = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test' })
     assert.equal(plain.status, 200)
     assert.equal(plain.body.bboxStyle, false)
     assert.equal(plain.body.validation.valid, true)
-    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox 分区写法/)
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS bbox/)
     assert.match(f.state.requests.at(-1).messages[0].content, /本次形态：MOSS 普通英文描述/)
     assert.doesNotMatch(lastText(), /【MOSS Layout 结构验收】/)
     assert.match(lastText(), /【MOSS 普通英文反推验收】/)
@@ -650,26 +759,37 @@ test('MOSS reverse can use the bbox region style with VLM and cabinet entries', 
     const ink = await cabinet('Ink', 'blend', 'Use sparing ink washes')
     const trigger = await cabinet('Trigger', 'prefix', 'MOSS_STYLE')
     const selection = [{ id: ink.id, mode: 'blend' }, { id: trigger.id, mode: 'prefix' }]
-    f.state.replies.push({ positive: prose, params: {}, notes: [] })
-    const withCabinet = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: true, cabinetSelection: selection })
-    assert.equal(withCabinet.status, 200)
-    assert.equal(withCabinet.body.validation.valid, true)
-    assert.ok(withCabinet.body.positive.startsWith('MOSS_STYLE, '))
+    f.state.replies.push(model)
+    const withCabinet = await f.api('/api/reverse', { ...opts, cabinetSelection: selection })
+    assert.equal(assertBboxReply(withCabinet).summary.caption, 'MOSS_STYLE, ' + bboxDraft.summary.caption)
     assert.ok(lastText().includes('Use sparing ink washes'))
 
-    f.state.replies.push({ positive: 'A silver-haired librarian in a long cream dress sits behind a wooden desk. Warm window lighting falls across her hands and the open book.', params: {}, notes: [] }, { positive: prose, params: {}, notes: [] })
-    const repair = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: 'test', bboxStyle: true })
-    assert.equal(repair.status, 200)
+    f.state.replies.push({ positive: prose }, { positive: bboxDraft })
+    const repair = await f.api('/api/reverse', opts)
+    assertBboxReply(repair)
     assert.equal(repair.body.validation.retried, true)
-    assert.equal(repair.body.validation.valid, true)
-    assert.ok(JSON.stringify(f.state.requests.at(-1).messages).includes('bbox 分区写法至少需要一个'))
+    assert.match(lastText(), /必须输出包含 summary/)
+    for (const req of f.state.requests.slice(-2)) {
+      assert.ok(req.messages[1].content.find(p => p.type === 'image_url').image_url.url.endsWith(imageB64))
+    }
+    f.state.replies.push({ positive: prose })
+    assert.equal((await f.api('/api/reverse', { ...opts, organize: false })).status, 502)
+    const invalid = { positive: { ...bboxDraft, width: 512 } }
+    f.state.replies.push(invalid, invalid)
+    assert.equal((await f.api('/api/reverse', opts)).status, 502)
 
+    const wdBefore = f.state.wdCalls
     f.state.replies.push('I cannot view this image.')
-    const fallback = await f.api('/api/reverse', { family: 'moss', imageB64: 'test', engine: 'auto', bboxStyle: true })
+    const failed = await f.api('/api/reverse', { ...opts, engine: 'auto' })
+    assert.equal(failed.status, 502)
+    assert.match(failed.body.error, /WD14 不提供坐标/)
+    assert.equal(f.state.wdCalls, wdBefore)
+    f.state.replies.push('I cannot view this image.', { positive: fixedProse })
+    const fallback = await f.api('/api/reverse', { ...opts, engine: 'auto', bboxStyle: false })
     assert.equal(fallback.status, 200)
     assert.equal(fallback.body.engine, 'wd14')
     assert.equal(fallback.body.bboxStyle, false)
-    assert.match(fallback.body.notes.join(' '), /WD14 只出标签、没有坐标/)
+    assert.equal(f.state.wdCalls, wdBefore + 1)
   } finally { await f.close() }
 })
 

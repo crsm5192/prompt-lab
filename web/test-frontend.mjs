@@ -544,7 +544,7 @@ test('result length bar reports paragraph count for multi-paragraph prose and om
   assert.equal($('outLen').textContent, '正文 3 词 / 约 5 token')
 })
 
-test('the MOSS bbox toggle appears only for NL+layout families and is disabled for WD14', () => {
+test('MOSS Layout switches are independent; WD14 disables only the reverse switch', () => {
   const { document } = parseHTML(source)
   const $ = (id) => document.getElementById(id)
   const engine = $('engine')
@@ -553,27 +553,49 @@ test('the MOSS bbox toggle appears only for NL+layout families and is disabled f
   const context = vm.createContext({ document, $, state })
   vm.runInContext(helpers + segment('function renderFams(', 'function setTab(') + '\nrenderFams();', context)
   const field = $('bboxStyleField')
+  const gen = $('genBboxStyle')
+  assert.equal(gen.getAttribute('role'), 'switch')
+  assert.equal($('bboxStyle').getAttribute('role'), 'switch')
+  assert.ok($('genBboxStyleField').classList.contains('hidden'))
   assert.ok(field.classList.contains('hidden'))
   $('fams').lastElementChild.click()
   assert.equal(state.family, 'moss')
   assert.ok(!field.classList.contains('hidden'))
+  assert.ok(!$('genBboxStyleField').classList.contains('hidden'))
+  assert.ok(!gen.checked && !$('bboxStyle').checked)
+  assert.ok($('card-gen').contains(gen) && $('card-reverse').contains($('bboxStyle')))
+  assert.match($('genBboxHint').textContent, /bbox_coord_space: abs_centralized，bbox_format: yxyx/)
   assert.equal($('bboxStyle').disabled, false)
+  state.result = { family: 'moss', mode: 'gen', bboxStyle: false }
+  gen.checked = true
+  vm.runInContext('syncBboxStyle();', context)
+  assert.ok(!$('bboxPrevious').classList.contains('hidden'))
+  assert.ok(!$('bboxStyle').checked)
   $('bboxStyle').checked = true
   engine.querySelector('option[value="wd14"]').selected = true
   vm.runInContext('syncBboxStyle();', context)
   assert.equal($('bboxStyle').disabled, true)
   assert.equal($('bboxStyle').checked, false)
+  assert.equal(gen.checked, true)
+  assert.ok(!gen.disabled)
+  assert.match($('bboxHint').textContent, /WD14 不提供坐标/)
   engine.querySelector('option[value="wd14"]').selected = false
   engine.querySelector('option[value="vlm"]').selected = true
   vm.runInContext('syncBboxStyle();', context)
   assert.equal($('bboxStyle').disabled, false)
+  assert.equal($('bboxStyle').checked, true)
+  assert.match($('organizeLabel').textContent, /原图重试/)
+  $('fams').firstElementChild.click()
+  assert.ok(field.classList.contains('hidden') && $('genBboxStyleField').classList.contains('hidden'))
+  assert.match($('organizeLabel').textContent, /LLM/)
 })
 
-test('reverse submits bbox style only when checked and includes the cabinet selection', async () => {
+test('only checked MOSS requests send bboxStyle; other families and modes never inherit the switches', async () => {
   const { document } = parseHTML(source)
   const $ = (id) => document.getElementById(id)
   const requests = []
-  const context = vm.createContext({ document, $, state: { family: 'moss', imageB64: 'test' },
+  const state = { family: 'moss', imageB64: 'test', families: [{ id: 'moss', kind: 'NL+layout' }, { id: 'anima', kind: 'tag+NL' }] }
+  const context = vm.createContext({ document, $, state,
     escapeHtml: s => s, cabinetSelection: () => [{ id: 'ink', mode: 'blend' }],
     busy() {}, renderResult() {}, renderEngineInfo() {}, setStatus() {},
     post: async (path, body) => { requests.push({ path, body }); return { ok: true } } })
@@ -584,4 +606,35 @@ test('reverse submits bbox style only when checked and includes the cabinet sele
   $('bboxStyle').checked = true
   await vm.runInContext(code + '\nrun("reverse")', context)
   assert.equal(requests[1].body.bboxStyle, true)
+  const run = async mode => {
+    const count = requests.length
+    await vm.runInContext(`run("${mode}")`, context)
+    assert.equal(requests.length, count + 1)
+    return requests.at(-1).body
+  }
+  assert.ok(!Object.hasOwn(await run('gen'), 'bboxStyle'))
+  $('bboxStyle').checked = false
+  $('genBboxStyle').checked = true
+  const gen = await run('gen')
+  assert.equal(gen.bboxStyle, true)
+  assert.equal(gen.mode, 'gen')
+  assert.deepEqual(gen.cabinetSelection, [{ id: 'ink', mode: 'blend' }])
+  assert.ok(!Object.hasOwn(await run('reverse'), 'bboxStyle'))
+  $('bboxStyle').checked = true
+  for (const mode of ['iterate', 'refine']) assert.ok(!Object.hasOwn(await run(mode), 'bboxStyle'))
+  state.family = 'anima'
+  for (const mode of ['gen', 'reverse']) assert.ok(!Object.hasOwn(await run(mode), 'bboxStyle'))
+})
+
+test('the result preserves compact Layout JSON and marks the coordinate system rather than a prose budget', () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  const positive = JSON.stringify({ summary: { caption: 'A poster.' }, items: [{ label: 'object', caption: 'Sky.', bbox: [-768, -432, 768, 432] }],
+    bbox_coord_space: 'abs_centralized', bbox_format: 'yxyx' })
+  vm.runInNewContext(helpers + segment('function renderResult(', '// ── 动作') + '\nrenderResult(result);', {
+    document, $, state: {}, result: { positive, bboxStyle: true, length: { words: 1, value: 20 } },
+  })
+  assert.equal($('outPos').value, positive)
+  assert.match($('outLen').textContent, /Layout JSON.*yxyx/)
+  assert.doesNotMatch($('outLen').textContent, /token/)
 })

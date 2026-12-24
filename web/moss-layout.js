@@ -36,6 +36,18 @@ function strings(value, location) {
   value.forEach((v, i) => text(v, `${location}[${i}]`))
 }
 
+function checkSize(width, height) {
+  for (const [name, value] of [['width', width], ['height', height]]) {
+    require(Number.isSafeInteger(value) && value > 0 && value % 16 === 0,
+      `${name} 必须是 16 的正整数倍`)
+  }
+}
+
+/** 只接受确定的画布尺寸；不能把推荐尺寸列表中的第一项当作实际尺寸。 */
+export function parseLayoutSize(size) {
+  const m = String(size || '').trim().match(/^(\d+)\s*[x×]\s*(\d+)$/i)
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : null
+}
 
 /** 草稿框 → 模型框：先取整边缘，再减去画布中心，换序为 yxyx。 */
 function centeredBox(box, width, height, location) {
@@ -73,13 +85,14 @@ export function compileLayoutDraft(draft) {
   const rootFields = new Set(['width', 'height', 'bbox_coord_space', 'bbox_format', 'summary', 'items'])
   fields(draft, rootFields, ['width', 'height', 'bbox_coord_space', 'bbox_format', 'summary', 'items'], 'Layout 草稿')
   const { width, height } = draft
-  for (const [name, value] of [['width', width], ['height', height]]) {
-    require(Number.isInteger(value) && value > 0 && value % 16 === 0,
-      `${name} 必须是 16 的正整数倍`)
-  }
+  checkSize(width, height)
   require(draft.bbox_coord_space === 'abs', '草稿 bbox_coord_space 必须是 abs')
   require(draft.bbox_format === 'xyxy', '草稿 bbox_format 必须是 xyxy')
+  return serializeLayout(draft, (box, path) => centeredBox(box, width, height, path))
+}
 
+/** 两种输入共用结构校验与序列化，只有草稿需要平移换轴。 */
+function serializeLayout(draft, formatBox) {
   const summary = draft.summary
   fields(summary, new Set(['caption', 'meta', 'canvas', 'palette']), ['caption'], 'summary')
   text(summary.caption, 'summary.caption')
@@ -106,9 +119,7 @@ export function compileLayoutDraft(draft) {
     for (const key of ['tags', 'palette']) {
       if (key in item) strings(item[key], `${location}.${key}`)
     }
-    const out = { ...item }
-    out.bbox = centeredBox(item.bbox, width, height, location)
-    return out
+    return { ...item, bbox: formatBox(item.bbox, `${location}.bbox`) }
   })
 
   const result = {
@@ -142,29 +153,46 @@ export function looksLikeLayoutDraft(text) {
  *
  * 返回 { kind, positive, width, height } 或 null（不是 Layout）。
  *   kind='compiled'  —— 草稿(abs/xyxy)已编译为模型格式
- *   kind='model'     —— 模型自己已输出中心化坐标，校验后原样放行
+ *   kind='model'     —— 已输出中心化坐标，校验后不再平移或换轴
  *
  * @returns {{kind:string, positive:string, width?:number, height?:number}|null}
  */
-export function normalizeLayoutOutput(text) {
+export function normalizeLayoutOutput(text, { bboxStyle = false, size, targetSize } = {}) {
   if (!looksLikeLayoutDraft(text)) return null
   const j = JSON.parse(text.trim())
-
-  // 已是模型格式：校验坐标在中心化范围内、bbox 顺序正确即可
-  if (j.bbox_format === 'yxyx' || j.bbox_coord_space === 'abs_centralized') {
-    const items = j.items || []
-    for (const [i, it] of items.entries()) {
-      const b = it && it.bbox
-      require(Array.isArray(b) && b.length === 4 && b.every(isNum),
-        `items[${i}].bbox 必须是四个数字`)
-      require(Number(b[0]) < Number(b[2]) && Number(b[1]) < Number(b[3]),
-        `items[${i}].bbox 必须是 [y_min,x_min,y_max,x_max] 且正宽高`)
-    }
-    return { kind: 'model', positive: JSON.stringify(j) }
+  const target = parseLayoutSize(targetSize)
+  const canvas = target || parseLayoutSize(size)
+  if (bboxStyle && j.summary && typeof j.summary === 'object' && !('canvas' in j.summary)) j.summary.canvas = 'single'
+  if (target) {
+    require((j.width === undefined || j.width === target.width) && (j.height === undefined || j.height === target.height),
+      `Layout 画布必须为 ${targetSize}`)
   }
 
-  // 草稿格式：编译（内部会做全部校验）。
-  // 缺 width/height 时报 kind='draft-incomplete'，调用方可从 params.size 回填后再来。
+  // 已是模型格式：标记须成对出现。可从参数获知尺寸，但绝不从局部框猜画布大小。
+  if (j.bbox_format === 'yxyx' || j.bbox_coord_space === 'abs_centralized') {
+    fields(j, new Set(['width', 'height', 'bbox_coord_space', 'bbox_format', 'summary', 'items']),
+      ['bbox_coord_space', 'bbox_format', 'summary', 'items'], 'Layout')
+    require(j.bbox_format === 'yxyx' && j.bbox_coord_space === 'abs_centralized', '模型格式必须是 abs_centralized / yxyx')
+    const width = j.width ?? canvas?.width, height = j.height ?? canvas?.height
+    if (width !== undefined || height !== undefined) checkSize(width, height)
+    const positive = serializeLayout(j, (b, path) => {
+      require(Array.isArray(b) && b.length === 4 && b.every(Number.isSafeInteger), `${path} 必须是四个整数`)
+      const [y1, x1, y2, x2] = b
+      require(y1 < y2 && x1 < x2, `${path} 必须是 [y_min,x_min,y_max,x_max] 且正宽高`)
+      if (width !== undefined) {
+        require(x1 >= -width / 2 && y1 >= -height / 2 && x2 <= width / 2 && y2 <= height / 2,
+          `${path} 超出 ${width}x${height} 画布`)
+      }
+      return b
+    })
+    return { kind: 'model', positive, width, height }
+  }
+
+  // 缺失的草稿尺寸可由已知画布或明确的 params.size 补齐。
+  if (canvas) {
+    j.width ??= canvas.width
+    j.height ??= canvas.height
+  }
   if (!('width' in j) || !('height' in j)) {
     return { kind: 'draft-incomplete', positive: JSON.stringify(j) }
   }

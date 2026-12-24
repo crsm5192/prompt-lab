@@ -9,7 +9,7 @@ import { createLLM } from './llm.js'
 import { createBooru, createViking } from './services.js'
 import { createRuleStore, validateRules } from './rule-store.js'
 import { validateOutput, validateTask, compileResultLayout, repairInstruction } from './output.js'
-import { bboxInstruction, checkBboxOutput } from './moss-bbox.js'
+import { bboxInstruction, bboxTargetSize } from './moss-bbox.js'
 import { cleanNibbles, nibblesCheck } from './nibbles.js'
 import { buildUser, buildSystem, finalizeText, stripForbidden, stripQualityAndSafety } from './engine.js'
 import { reviewPrompt } from './prompt-quality.js'
@@ -436,44 +436,63 @@ const bboxProse = [
   '[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;',
 ].join('\n\n')
 
-test('MOSS bbox reverse style accepts three-part prose and rejects malformed regions', () => {
+test('MOSS bbox requires a valid Layout for both generation and reverse, never legacy regional prose', () => {
   const moss = rules.families.moss
-  const ok = validateOutput(bboxProse, moss, {}, { bboxStyle: true })
-  assert.equal(ok.valid, true)
-  assert.deepEqual(ok.issues, [])
-  assert.equal(validateOutput(bboxProse, moss).valid, true)
-  const plain = validateOutput('A woman reads by the window. Warm light falls across her hands and the open book.', moss, {}, { bboxStyle: true })
-  assert.equal(plain.valid, false)
-  assert.match(plain.issues.join(' '), /至少需要一个 \[bbox:x1,y1,x2,y2\] 区域段/)
-  const layout = validateOutput(JSON.stringify({ summary: { caption: 'A cup.' }, items: [{ caption: 'A cup.', bbox: [0, 0, 512, 512] }] }), moss, {}, { bboxStyle: true })
-  assert.equal(layout.valid, false)
-  assert.match(layout.issues.join(' '), /不能写 JSON Layout/)
-  const reversed = validateOutput(bboxProse.replace('[bbox:330,180,760,880]', '[bbox:760,180,330,880]'), moss, {}, { bboxStyle: true })
-  assert.match(reversed.issues.join(' '), /越界或顺序错误/)
-  const short = validateOutput(bboxProse.replace('[bbox:330,180,760,880]', '[bbox:330,180,760]'), moss, {}, { bboxStyle: true })
-  assert.match(short.issues.join(' '), /4 个 0–1000 的整数/)
-  const bare = validateOutput(bboxProse.replace('[bbox:0,0,1000,220] The vaulted ceiling and the upper arch of the window, dimmer than the desk;', '[bbox:0,0,1000,220]'), moss, {}, { bboxStyle: true })
-  assert.match(bare.issues.join(' '), /bbox 后缺少区域描述/)
-  const advised = validateOutput(bboxProse.replace('catching the light;', 'catching the light.'), moss, {}, { bboxStyle: true })
-  assert.equal(advised.valid, true)
-  assert.match(advised.advisories.join(' '), /分号 ; 结尾/)
-  const weighted = validateOutput(bboxProse.replace('turning a page.', 'turning a page [book::1.2].'), moss, {}, { bboxStyle: true })
-  assert.equal(weighted.valid, true)
-  assert.match(weighted.advisories.join(' '), /权重/)
+  const draft = { bbox_coord_space: 'abs', bbox_format: 'xyxy', summary: { caption: 'A cup.' },
+    items: [{ label: 'object', caption: 'A red cup.', bbox: [0, 0, 864, 1536] }] }
+  for (const mode of ['gen', 'reverse']) {
+    const opts = { mode, bboxStyle: true, targetSize: '864x1536' }
+    for (const bad of [bboxProse, 'A red cup on a windowsill.', '{"caption":"A cup."}', '{"summary":{},"items":[]}',
+      { ...draft, items: [{ ...draft.items[0], bbox: [864, 0, 0, 300] }] }, { ...draft, bbox_format: 'yxyx' }]) {
+      const checked = validateOutput(bad, moss, {}, opts)
+      assert.equal(checked.valid, false)
+      assert.match(checked.issues.join(' '), /Layout/)
+    }
+    assert.equal(validateOutput(draft, moss, {}, opts).valid, true)
+    const result = { positive: JSON.stringify(draft), params: {}, notes: [] }
+    compileResultLayout(result, moss, opts)
+    assert.equal(result.params.size, '864x1536')
+    assert.deepEqual(JSON.parse(result.positive).items[0].bbox, [-768, -432, 768, 432])
+    assert.equal(validateOutput(result.positive, moss, result.params, opts).valid, true)
+    assert.equal(validateOutput(result.positive, moss, { size: '512x512' }, { mode, bboxStyle: true }).valid, false)
+  }
 })
 
 test('MOSS bbox repair guidance, task validation and helper checks are wired', () => {
   const moss = rules.families.moss
-  assert.match(repairInstruction(moss, [], { bboxStyle: true }), /【MOSS bbox 分区写法/)
+  assert.match(repairInstruction(moss, [], { bboxStyle: true }), /【MOSS bbox · Layout JSON】/)
   assert.doesNotMatch(repairInstruction(moss, [], { bboxStyle: true }), /【MOSS Layout 结构验收】/)
   assert.match(repairInstruction(moss, []), /【MOSS Layout 结构验收】/)
-  assert.ok(bboxInstruction().includes('[bbox:x1,y1,x2,y2]'))
+  assert.match(bboxInstruction(), /bbox_format="xyxy"/)
   assert.throws(() => validateTask({ family: 'moss', engine: 'vlm', imageB64: 'x', bboxStyle: 'yes' }, true), /bboxStyle 必须是布尔值/)
   assert.throws(() => validateTask({ family: 'moss', engine: 'wd14', imageB64: 'x', bboxStyle: true }, true), /需要 VLM 看图反推/)
   assert.equal(validateTask({ family: 'moss', engine: 'auto', imageB64: 'x', bboxStyle: true }, true), 'reverse')
-  const check = checkBboxOutput(bboxProse)
-  assert.equal(check.valid, true)
-  assert.equal(check.bboxCount, 2)
+  assert.equal(bboxTargetSize({ brief: 'Portrait 864 × 1536' }), '')
+  assert.equal(bboxTargetSize({ brief: 'Portrait canvas 864 × 1536' }), '864x1536')
+  assert.equal(bboxTargetSize({ brief: 'Render the text "1920x1088"' }), '')
+  assert.equal(bboxTargetSize({ brief: 'A 512x512 inset panel on an 864x1536 canvas' }), '864x1536')
+  assert.equal(bboxTargetSize({ brief: 'A 1024x1024 tapestry hangs on the wall.' }), '')
+  assert.equal(bboxTargetSize({ brief: '原图 1920x1080，目标画布 864x1536' }), '864x1536')
+  assert.equal(bboxTargetSize({ brief: '不要用 1024x1024，改用 864x1536' }), '864x1536')
+  assert.equal(bboxTargetSize({ hardNote: '输出尺寸 1536x864', brief: '864x1536' }), '1536x864')
+  assert.equal(bboxTargetSize({}, { imageWidth: 859, imageHeight: 1535 }), '864x1536')
+  const webp = { imageB64: 'webp', imageMeta: { imageWidth: 864, imageHeight: 1536 } }
+  assert.equal(bboxTargetSize(webp, {}), '864x1536')
+  assert.equal(bboxTargetSize(webp, { imageWidth: 1536, imageHeight: 864 }), '1536x864')
+  assert.equal(bboxTargetSize({ note: '画面中有一枚 512x512 的徽章' }, { imageWidth: 864, imageHeight: 1536 }), '864x1536')
+  assert.equal(bboxTargetSize({ note: '输出画布 512x512' }, { imageWidth: 864, imageHeight: 1536 }), '512x512')
+})
+
+test('MOSS Layout preserves quoted artwork text and explicit triggers without tag cleanup', () => {
+  const text = '冬日 // BREAK @store\nhttps://example.org/a?b=1'
+  const layout = { width: 864, height: 1536, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+    summary: { caption: 'Ink, @PRINT_STYLE, blue washes.' },
+    items: [{ label: 'text', text, caption: 'Two lines of text.', bbox: [10, 20, 800, 500] }] }
+  const result = { positive: finalizeText(JSON.stringify(layout), rules.families.moss, rules), notes: [] }
+  compileResultLayout(result, rules.families.moss, { bboxStyle: true })
+  assert.equal(JSON.parse(result.positive).items[0].text, text)
+  assert.deepEqual(JSON.parse(result.positive).summary.caption, layout.summary.caption)
+  assert.ok(!result.positive.includes('\n'))
 })
 
 test('MOSS plain reverse rejects unsolicited Layout JSON and [bbox] regions unless requested', () => {

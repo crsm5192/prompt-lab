@@ -80,6 +80,17 @@
   .fam.on { border-color: var(--accent); color: var(--text); background: rgba(107,138,253,.12); font-weight: 600; }
   .fam small { display: block; font-size: 10.5px; opacity: .75; font-weight: 400; margin-top: 2px; }
   .hint { font-size: 11.5px; color: var(--dim); line-height: 1.5; }
+  .bbox-line { display: flex; align-items: center; gap: 8px; min-height: 30px; color: var(--text); font-size: 13px; cursor: pointer; }
+  .bbox-line input { appearance: none; display: flex; flex: none; align-items: center; width: 36px; height: 20px; margin: 0 0 0 auto; padding: 2px; border: 1px solid var(--dim); border-radius: 12px; cursor: pointer; }
+  .bbox-line input::before { content: ''; width: 14px; height: 14px; border-radius: 50%; background: var(--dim); }
+  .bbox-line input:checked { background: var(--accent); border-color: var(--accent); }
+  .bbox-line input:checked::before { transform: translateX(16px); background: var(--bg); }
+  .bbox-line input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .bbox-line input:disabled { opacity: .5; cursor: not-allowed; }
+  .bbox-line span { min-width: 2em; font-size: 12px; color: var(--dim); }
+  .bbox-line span::before { content: '关闭'; }
+  .bbox-line input:checked + span::before { content: '开启'; }
+  @media (prefers-reduced-motion: no-preference) { .bbox-line input::before { transition: transform .15s ease; } }
   .note { font-size: 12px; border-left: 3px solid var(--border); padding: 6px 10px; background: var(--layer2); border-radius: 0 6px 6px 0; margin-top: 10px; }
   .note.ok { border-color: var(--ok); }
   .note.warn { border-color: var(--warn); }
@@ -466,6 +477,7 @@
       <div class="card">
         <h3>结果</h3>
         <div id="taskProgress" class="task-progress hidden"><span class="spin" aria-hidden="true"></span><span id="taskLabel"></span><span id="taskElapsed"></span></div>
+        <div class="note warn hidden" id="bboxPrevious" role="status">bbox 开关已更改。下方仍是上次结果，重新运行后更新。</div>
         <label>正向提示词</label>
         <textarea id="outPos" class="mono" readonly style="min-height:120px"></textarea>
         <div class="len" id="outLen"></div>
@@ -486,6 +498,12 @@
         <div id="nibblesWeightHint" class="hint hidden">可直接在描述里加权，例如 <code>[@artist1::1.5]</code> 或 <code>[young girl:: 1.3]</code>。</div>
         <label>基底词 / 触发词（可选）</label>
         <input id="base" placeholder="例：my_oc, blue dress">
+        <div class="hidden" id="genBboxStyleField">
+          <label class="bbox-line">MOSS bbox（Layout JSON）
+            <input type="checkbox" role="switch" id="genBboxStyle" aria-describedby="genBboxHint" autocomplete="off"><span aria-hidden="true"></span>
+          </label>
+          <div class="hint" id="genBboxHint">按需求和构图安排元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。</div>
+        </div>
         <div class="row">
           <button class="btn primary" id="runGen">生成提示词</button>
           <button class="btn hidden" id="runAssemble" title="保留输入正文，按 Noob2 默认格式编排，无需文本模型">本地编排</button>
@@ -495,7 +513,7 @@
       <div class="card hidden" id="card-reverse">
         <h3>③ 反推</h3>
         <div class="hint" style="margin-bottom:8px">
-          先用 API 多模态模型看图（懂构图/姿势/画风），<b>拒答或失败才降级 WD14</b>。
+          普通反推的自动模式优先使用多模态模型看图，失败时可降级到 WD14。
         </div>
         <label>图片</label>
         <div class="drop" id="drop">
@@ -508,24 +526,24 @@
         <input id="imgPath" placeholder="/images/xxx.jpg 或留空用上面的图">
         <label>反推引擎</label>
         <select id="engine">
-          <option value="auto">自动（VLM 优先，拒答降级 WD14）</option>
+          <option value="auto">自动（VLM 优先）</option>
           <option value="vlm">强制 VLM（不降级，失败即报错）</option>
           <option value="wd14">强制 WD14（跳过 VLM）</option>
         </select>
         <div class="row">
           <button class="btn" id="openVlmSettings">配置 VLM 服务</button>
         </div>
+        <div class="hidden" id="bboxStyleField">
+          <label class="bbox-line">MOSS bbox（Layout JSON）
+            <input type="checkbox" role="switch" id="bboxStyle" aria-describedby="bboxHint" autocomplete="off"><span aria-hidden="true"></span>
+          </label>
+          <div class="hint" id="bboxHint">按图片定位元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。开启后只用 VLM，不降级到 WD14。</div>
+        </div>
         <div class="row">
           <button class="btn primary" id="runReverse">反推</button>
           <label style="margin:0;display:flex;gap:6px;align-items:center;font-size:12px">
-            <input type="checkbox" id="organize" checked style="width:auto"> 用 LLM 整理成目标族
+            <input type="checkbox" id="organize" checked style="width:auto"><span id="organizeLabel">用 LLM 整理成目标族</span>
           </label>
-        </div>
-        <div class="hidden" id="bboxStyleField">
-          <label style="margin:0;display:flex;gap:6px;align-items:center;font-size:12px">
-            <input type="checkbox" id="bboxStyle" style="width:auto"> MOSS bbox 分区写法（全局段 + 主体段 + [bbox:x1,y1,x2,y2] 区域段）
-          </label>
-          <div class="hint">仅 MOSS 族可用：按千分坐标分区写英文正文，不用 Layout JSON、不用权重和画师前缀。需要 VLM 看图；WD14 只出标签、没有坐标，选 WD14 时此项不可用。</div>
         </div>
         <div id="revEngine" class="hint"></div>
       </div>
@@ -797,6 +815,8 @@ const taskActions = {
 };
 function busy(kind) {
   for (const [id] of Object.values(taskActions)) $(id).disabled = Boolean(kind);
+  $('genBboxStyle').disabled = Boolean(kind);
+  $('bboxStyle').disabled = Boolean(kind) || $('engine').value === 'wd14';
   $('taskProgress').classList.toggle('hidden', !kind);
   if (kind) {
     const [id, label] = taskActions[kind];
@@ -865,6 +885,7 @@ function renderFams() {
     $(id)?.classList.toggle('hidden', state.family !== 'nibbles');
   }
   const famKind = (state.families.find((f) => f.id === state.family) || {}).kind || '';
+  $('genBboxStyleField')?.classList.toggle('hidden', famKind !== 'NL+layout');
   $('bboxStyleField')?.classList.toggle('hidden', famKind !== 'NL+layout');
   syncBboxStyle();
   state.families.forEach((f) => {
@@ -876,12 +897,23 @@ function renderFams() {
   });
 }
 
-// MOSS bbox 分区写法需要 VLM 看图；WD14 没有坐标，选中 WD14 时禁用此项
+// WD14 不提供坐标。切换反推引擎不改变生成开关。
 function syncBboxStyle() {
   const box = $('bboxStyle');
   if (!box) return;
-  box.disabled = $('engine').value === 'wd14';
-  if (box.disabled) box.checked = false;
+  const wd14 = $('engine').value === 'wd14';
+  box.disabled = wd14 || !!state.activeTask;
+  if (wd14 && box.checked) { state.restoreReverseBbox = true; box.checked = false; }
+  if (!wd14 && state.restoreReverseBbox) { state.restoreReverseBbox = false; box.checked = true; }
+  $('bboxHint').textContent = wd14 ? 'WD14 不提供坐标。请选择自动或强制 VLM。'
+    : '按图片定位元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。开启后只用 VLM，不降级到 WD14。';
+  $('organizeLabel').textContent = box.checked && !$('bboxStyleField').classList.contains('hidden')
+    ? '格式有误时用原图重试一次' : '用 LLM 整理成目标族';
+  const last = state.result;
+  const source = last?.engine ? box : last?.mode === 'gen' ? $('genBboxStyle') : null;
+  const changed = source && last.family === state.family && !$('bboxStyleField').classList.contains('hidden')
+    && Boolean(source.checked) !== (last.bboxStyle === true);
+  $('bboxPrevious').classList.toggle('hidden', !changed);
 }
 
 // ── 功能框 ─────────────────────────────────────────────────────────────────
@@ -1280,6 +1312,7 @@ function renderEngineInfo(r) {
 
 function renderResult(r) {
   state.result = r;
+  $('bboxPrevious')?.classList.add('hidden');
   const pos = r.positive || '';
   const outBox = $('outPos');
   outBox.value = pos;
@@ -1293,7 +1326,10 @@ function renderResult(r) {
   // 长度为估算值；具体格式和长度告警显示在 notes 中，不自动裁剪
   const len = r.length;
   const el = $('outLen');
-  if (len && len.words) {
+  if (r.bboxStyle === true) {
+    el.className = 'len';
+    el.textContent = 'MOSS Layout JSON · abs_centralized / yxyx · 复制正向即可使用。';
+  } else if (len && len.words) {
     const trimmedPos = pos.trim();
     const paras = trimmedPos && !trimmedPos.startsWith('{')
       ? trimmedPos.split(/\n\s*\n/).filter(Boolean).length
@@ -1330,6 +1366,7 @@ async function run(kind) {
     const effort = $('reasoningEffort').value;
     const modelOptions = { model: $('model').value, ...(effort && effort !== 'auto' ? { reasoningEffort: effort } : {}) };
     const hardNote = $('hardNote').value;
+    const isMoss = state.families?.find(f => f.id === state.family)?.kind === 'NL+layout';
     if (kind === 'assemble') {
       r = await post('/nibbles/assemble', {
         brief: [$('brief').value, $('base').value].filter(Boolean).join('\n')
@@ -1340,6 +1377,7 @@ async function run(kind) {
       r = await post('/compose', {
         mode: 'gen', family: state.family,
         brief: $('brief').value, base: $('base').value,
+        ...(isMoss && $('genBboxStyle').checked ? { bboxStyle: true } : {}),
         composition: $('composition').value,
         ...modelOptions, hardNote, cabinetSelection: cabinetSelection(),
       });
@@ -1370,7 +1408,7 @@ async function run(kind) {
       const payload = { family: state.family, ...modelOptions,
         organize: $('organize').checked, hardNote,
         engine: $('engine').value, cabinetSelection: cabinetSelection() };
-      if ($('bboxStyle')?.checked) payload.bboxStyle = true;
+      if (isMoss && $('bboxStyle').checked && payload.engine !== 'wd14') payload.bboxStyle = true;
       if (state.imageB64) { payload.imageB64 = state.imageB64; payload.imageMeta = state.imageMeta; }
       else if ($('imgPath').value.trim()) payload.path = $('imgPath').value.trim();
       else throw new Error('请先选图或填 NAS 路径');
@@ -1383,7 +1421,9 @@ async function run(kind) {
     setStatus('完成', 'ok');
   } catch (e) {
     setStatus('失败', 'err');
-    $('outNotes').innerHTML = '<li style="color:var(--err)">' + escapeHtml(String(e.message || e)) + '</li>';
+    const last = state.result ? '本次未成功，结果区仍是上次内容。' : '';
+    $('outNotes').innerHTML = '<li role="alert" style="color:var(--err)">' + last + escapeHtml(String(e.message || e)) + '</li>';
+    if (state.tab === kind) $('outNotes').scrollIntoView?.({ block: 'nearest' });
     if (kind === 'reverse') $('revEngine').innerHTML = '<span style="color:var(--err)">反推失败</span>';
   } finally {
     busy(null);
@@ -1400,6 +1440,8 @@ $('iterImageAssist').onchange = () => {
 };
 $('runReverse').onclick = () => run('reverse');
 $('engine').onchange = () => syncBboxStyle();
+$('bboxStyle').onchange = () => syncBboxStyle();
+$('genBboxStyle').onchange = () => syncBboxStyle();
 $('copyPos').onclick = () => copy($('outPos').value);
 $('camCopy').onclick = () => copy($('camOut').textContent);
 $('camInsert').onclick = () => {
