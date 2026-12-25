@@ -97,6 +97,16 @@ const PROMPT_LAB_CSS = `
 .pl-mode-tabs { border-bottom: 1px solid var(--dsw-alias-border-l1); padding-bottom: 4px; }
 .pl-scroll { max-height: 260px; overflow: auto; padding-right: 4px; }
 .pl-hidden { display: none; }
+.pl-drag-handle { color: var(--dsw-alias-label-secondary); cursor: grab; user-select: none; padding: 0 3px; font-size: 13px; line-height: 1; }
+.pl-drag-handle:active { cursor: grabbing; }
+.pl-dragging { opacity: 0.45; }
+.pl-drop-before { box-shadow: inset 0 2px 0 var(--dsw-alias-brand-primary); }
+.pl-drop-after { box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary); }
+.pl-sel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-overlay); }
+.pl-sel-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); font-size: 12px; cursor: grab; }
+.pl-sel-chip.pl-drop-before { box-shadow: -2px 0 0 var(--dsw-alias-brand-primary); }
+.pl-sel-chip.pl-drop-after { box-shadow: 2px 0 0 var(--dsw-alias-brand-primary); }
+.pl-root .pl-sel-chip button { padding: 0 4px; border: 0; background: transparent; font-size: 11px; border-radius: 4px; line-height: 1.3; }
 @keyframes pl-spin { to { transform: rotate(360deg); } }
 @keyframes pl-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(280%); } }
 @media (max-width: 960px) {
@@ -693,6 +703,26 @@ function Composer({ ui }) {
   const setCabMode = (entry, value) => {
     setDraft({ blendModes: Object.assign({}, cabModes, { [entry.id]: value === 'prefix' ? 'prefix' : 'blend' }) })
   }
+  const [dragSelId, setDragSelId] = useState(null)
+  const [dragSelOver, setDragSelOver] = useState(null)
+  const moveCabSelected = (id, delta) => {
+    const idx = cabIds.indexOf(id)
+    const target = idx + delta
+    if (idx < 0 || target < 0 || target >= cabIds.length) return
+    const next = cabIds.slice()
+    const moved = next.splice(idx, 1)[0]
+    next.splice(target, 0, moved)
+    setDraft({ blendIds: next })
+  }
+  const dropCabSelected = (fromId, toId, after) => {
+    if (!fromId || !toId || fromId === toId) return
+    const next = cabIds.filter((id) => id !== fromId)
+    const idx = next.indexOf(toId)
+    if (idx < 0) return
+    next.splice(after ? idx + 1 : idx, 0, fromId)
+    if (next.every((id, i) => id === cabIds[i])) return
+    setDraft({ blendIds: next })
+  }
 
   // ── 相机角度 ────────────────────────────────────────────────────────────
   const camCfg = cfg.camera && typeof cfg.camera === 'object' ? cfg.camera : null
@@ -1076,6 +1106,50 @@ function Composer({ ui }) {
   // ── 渲染：提示词柜选择 ──────────────────────────────────────────────────
   const renderCabinetCard = () => {
     if (activeTab === 'iterate') return null
+    const selectedBar = cabIds.length
+      ? h('div', { className: 'pl-sel-bar', role: 'region', 'aria-label': t('已选条目顺序', 'Selected entry order') },
+        h('span', { className: 'pl-muted' }, t('已选顺序：', 'Order: ')),
+        cabIds.map((id, idx) => {
+          const entry = cabList.find((e) => e.id === id)
+          if (!entry) return null
+          const name = String(entry.name || entry.id)
+          const isOver = dragSelOver && dragSelOver.id === id
+          const cls = 'pl-sel-chip'
+            + (dragSelId === id ? ' pl-dragging' : '')
+            + (isOver ? (dragSelOver.after ? ' pl-drop-after' : ' pl-drop-before') : '')
+          return h('div', {
+            key: 'sel-' + id,
+            className: cls,
+            draggable: !isBusy && cabIds.length > 1,
+            onDragStart: (e) => {
+              setDragSelId(id)
+              if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id) }
+            },
+            onDragOver: (e) => {
+              if (!dragSelId || dragSelId === id) return
+              e.preventDefault()
+              const rect = e.currentTarget.getBoundingClientRect ? e.currentTarget.getBoundingClientRect() : { left: 0, width: 1 }
+              const after = (e.clientX - rect.left) > rect.width / 2
+              setDragSelOver({ id, after })
+            },
+            onDragLeave: () => { if (dragSelOver && dragSelOver.id === id) setDragSelOver(null) },
+            onDrop: (e) => {
+              if (!dragSelId || dragSelId === id) return
+              e.preventDefault()
+              const after = !!(dragSelOver && dragSelOver.id === id && dragSelOver.after)
+              const from = dragSelId
+              setDragSelId(null)
+              setDragSelOver(null)
+              dropCabSelected(from, id, after)
+            },
+            onDragEnd: () => { setDragSelId(null); setDragSelOver(null) },
+          },
+          h('span', { title: name }, (idx + 1) + '. ' + name),
+          h('button', { type: 'button', disabled: isBusy || idx === 0, 'aria-label': t('前移已选 ', 'Move selected earlier ') + name, onClick: () => moveCabSelected(id, -1) }, '←'),
+          h('button', { type: 'button', disabled: isBusy || idx === cabIds.length - 1, 'aria-label': t('后移已选 ', 'Move selected later ') + name, onClick: () => moveCabSelected(id, 1) }, '→'),
+          h('button', { type: 'button', disabled: isBusy, 'aria-label': t('取消勾选 ', 'Uncheck ') + name, onClick: () => toggleCab(entry, false) }, '×'))
+        }))
+      : null
     const rows = cabList.map((entry) => {
       const order = cabIds.indexOf(entry.id)
       const checked = order >= 0
@@ -1109,6 +1183,7 @@ function Composer({ ui }) {
           disabled: isBusy,
           onClick: () => { if (typeof go === 'function') go('vault') },
         }, t('管理提示词柜', 'Manage cabinet'))),
+      selectedBar,
       cabList.length
         ? h('div', { className: 'pl-stack pl-scroll' }, rows)
         : (cabinetLoading
@@ -1116,7 +1191,7 @@ function Composer({ ui }) {
           : (cabinetError
             ? h('div', { className: 'pl-warn' }, t('提示词柜读取失败：', 'Failed to load prompt cabinet: ') + cabinetError)
             : h('div', { className: 'pl-muted' }, t('还没有条目，可点右上角「管理提示词柜」添加。', 'No entries yet. Click "Manage cabinet" above to add some.')))),
-      h('div', { className: 'pl-muted' }, t('勾选条目后可逐条切换用法。融合会交给模型改写，前置会按勾选顺序原样插入开头；选择在创作与资料库之间共用并随草稿保留。', 'Check entries and switch each usage mode. Blend lets the model rewrite them; Prefix inserts them verbatim at the start in checked order. The selection is shared between Create and Library and kept with the draft.')))
+      h('div', { className: 'pl-muted' }, t('勾选后可在上方调整生效顺序；永久排序请点右上角「管理提示词柜」。融合交给模型改写，前置按已选顺序原样插入开头；选择在创作与资料库之间共用并随草稿保留。', 'Adjust checked order above; click "Manage cabinet" to change permanent order. Blend lets the model rewrite them; Prefix inserts them verbatim at the start in checked order.')))
   }
 
   // ── 渲染：相机角度（折叠卡片）────────────────────────────────────────────
@@ -1734,6 +1809,10 @@ function Library({ ui }) {
   const [cabNeedsReload, setCabNeedsReload] = useState(false)
   const [cabSaving, setCabSaving] = useState(false)
   const [cabLoading, setCabLoading] = useState(false)
+  const [dragCabId, setDragCabId] = useState(null)
+  const [dragCabOver, setDragCabOver] = useState(null)
+  const [dragSelId, setDragSelId] = useState(null)
+  const [dragSelOver, setDragSelOver] = useState(null)
 
   const msgOf = (e) => String(e && e.message ? e.message : e)
 
@@ -1976,6 +2055,46 @@ function Library({ ui }) {
     if (ok) saveCabinet('delete')
   }
 
+  const reorderCabinet = (nextIds) => {
+    if (cabSaving || !Array.isArray(nextIds) || nextIds.length !== list.length) return
+    if (nextIds.every((id, i) => list[i] && list[i].id === id)) return
+    setCabSaving(true)
+    run(async () => {
+      try {
+        const r = await api('cabinet', { action: 'reorder', ids: nextIds })
+        const next = Array.isArray(r && r.items) ? r.items : []
+        if (typeof setItems === 'function') setItems(next)
+        if (typeof setCabinetError === 'function') setCabinetError('')
+        setCabNeedsReload(false)
+        setCabMsg({ kind: 'ok', text: t('已调整顺序', 'Order updated') })
+      } catch (e) {
+        setCabMsg({ kind: 'err', text: msgOf(e) })
+        setCabNeedsReload(true)
+      } finally {
+        setCabSaving(false)
+      }
+    })
+  }
+
+  const moveCabinet = (index, delta) => {
+    const target = index + delta
+    if (index < 0 || target < 0 || target >= list.length) return
+    const ids = list.map((entry) => entry && entry.id).filter(Boolean)
+    if (ids.length !== list.length) return
+    const moved = ids.splice(index, 1)[0]
+    ids.splice(target, 0, moved)
+    reorderCabinet(ids)
+  }
+
+  const dropCabinet = (fromId, toId, after) => {
+    if (!fromId || !toId || fromId === toId) return
+    const ids = list.map((entry) => entry && entry.id).filter((id) => id && id !== fromId)
+    const idx = ids.indexOf(toId)
+    if (idx < 0) return
+    ids.splice(after ? idx + 1 : idx, 0, fromId)
+    reorderCabinet(ids)
+  }
+
   const list = Array.isArray(items) ? items : []
   const rawBlend = Array.isArray(d.blendIds) ? d.blendIds : []
   const blendIds = rawBlend.filter((id) => list.some((entry) => entry && entry.id === id))
@@ -1987,10 +2106,30 @@ function Library({ ui }) {
   }
 
   const toggleBlend = (entry, checked) => {
-    const next = rawBlend.filter((id) => id !== entry.id)
+    const next = blendIds.filter((id) => id !== entry.id)
     if (checked) next.push(entry.id)
     const nextModes = Object.assign({}, draftModes, { [entry.id]: modeOf(entry) })
     if (typeof patch === 'function') patch({ blendIds: next, blendModes: nextModes })
+  }
+
+  const moveBlendSelected = (id, delta) => {
+    const idx = blendIds.indexOf(id)
+    const target = idx + delta
+    if (idx < 0 || target < 0 || target >= blendIds.length) return
+    const next = blendIds.slice()
+    const moved = next.splice(idx, 1)[0]
+    next.splice(target, 0, moved)
+    if (typeof patch === 'function') patch({ blendIds: next })
+  }
+
+  const dropBlendSelected = (fromId, toId, after) => {
+    if (!fromId || !toId || fromId === toId) return
+    const next = blendIds.filter((id) => id !== fromId)
+    const idx = next.indexOf(toId)
+    if (idx < 0) return
+    next.splice(after ? idx + 1 : idx, 0, fromId)
+    if (next.every((id, i) => id === blendIds[i])) return
+    if (typeof patch === 'function') patch({ blendIds: next })
   }
 
   const setEntryMode = (entry, value) => {
@@ -2202,13 +2341,88 @@ function Library({ ui }) {
   // ── 渲染：提示词柜 ────────────────────────────────────────────────────────
   const renderCabinetPanel = () => {
     const selected = blendIds
-    const rows = list.map((entry) => {
+    const selectedBar = selected.length
+      ? h('div', { className: 'pl-sel-bar', role: 'region', 'aria-label': t('已选条目顺序', 'Selected entry order') },
+        h('span', { className: 'pl-muted' }, t('已选顺序（' + selected.length + '）：', 'Selected order (' + selected.length + '): ')),
+        selected.map((id, idx) => {
+          const entry = list.find((e) => e && e.id === id)
+          if (!entry) return null
+          const name = String(entry.name || entry.id)
+          const isOver = dragSelOver && dragSelOver.id === id
+          const cls = 'pl-sel-chip'
+            + (dragSelId === id ? ' pl-dragging' : '')
+            + (isOver ? (dragSelOver.after ? ' pl-drop-after' : ' pl-drop-before') : '')
+          return h('div', {
+            key: 'sel-' + id,
+            className: cls,
+            draggable: !cabSaving && selected.length > 1,
+            onDragStart: (e) => {
+              setDragSelId(id)
+              if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id) }
+            },
+            onDragOver: (e) => {
+              if (!dragSelId || dragSelId === id) return
+              e.preventDefault()
+              const rect = e.currentTarget.getBoundingClientRect ? e.currentTarget.getBoundingClientRect() : { left: 0, width: 1 }
+              const after = (e.clientX - rect.left) > rect.width / 2
+              setDragSelOver({ id, after })
+            },
+            onDragLeave: () => { if (dragSelOver && dragSelOver.id === id) setDragSelOver(null) },
+            onDrop: (e) => {
+              if (!dragSelId || dragSelId === id) return
+              e.preventDefault()
+              const after = !!(dragSelOver && dragSelOver.id === id && dragSelOver.after)
+              const from = dragSelId
+              setDragSelId(null)
+              setDragSelOver(null)
+              dropBlendSelected(from, id, after)
+            },
+            onDragEnd: () => { setDragSelId(null); setDragSelOver(null) },
+          },
+          h('span', { title: name }, (idx + 1) + '. ' + name),
+          h('button', { type: 'button', disabled: cabSaving || idx === 0, 'aria-label': t('前移已选 ', 'Move selected earlier ') + name, onClick: () => moveBlendSelected(id, -1) }, '←'),
+          h('button', { type: 'button', disabled: cabSaving || idx === selected.length - 1, 'aria-label': t('后移已选 ', 'Move selected later ') + name, onClick: () => moveBlendSelected(id, 1) }, '→'),
+          h('button', { type: 'button', disabled: cabSaving, 'aria-label': t('取消勾选 ', 'Uncheck ') + name, onClick: () => toggleBlend(entry, false) }, '×'))
+        }))
+      : null
+    const rows = list.map((entry, idx) => {
       if (!entry || typeof entry !== 'object') return null
       const order = selected.indexOf(entry.id)
       const mode = modeOf(entry)
       const preview = String(entry.text || '')
-      return h('div', { key: entry.id || ('cab-' + order), className: 'pl-card pl-stack' },
+      const isOver = dragCabOver && dragCabOver.id === entry.id
+      const cardClass = 'pl-card pl-stack'
+        + (dragCabId === entry.id ? ' pl-dragging' : '')
+        + (isOver ? (dragCabOver.after ? ' pl-drop-after' : ' pl-drop-before') : '')
+      return h('div', {
+        key: entry.id || ('cab-' + idx),
+        className: cardClass,
+        draggable: !cabSaving && list.length > 1,
+        onDragStart: (e) => {
+          setDragCabId(entry.id)
+          if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', entry.id) }
+        },
+        onDragOver: (e) => {
+          if (!dragCabId || dragCabId === entry.id) return
+          e.preventDefault()
+          const rect = e.currentTarget.getBoundingClientRect ? e.currentTarget.getBoundingClientRect() : { top: 0, height: 1 }
+          const after = (e.clientY - rect.top) > rect.height / 2
+          setDragCabOver({ id: entry.id, after })
+        },
+        onDragLeave: () => { if (dragCabOver && dragCabOver.id === entry.id) setDragCabOver(null) },
+        onDrop: (e) => {
+          if (!dragCabId || dragCabId === entry.id) return
+          e.preventDefault()
+          const after = !!(dragCabOver && dragCabOver.id === entry.id && dragCabOver.after)
+          const from = dragCabId
+          setDragCabId(null)
+          setDragCabOver(null)
+          dropCabinet(from, entry.id, after)
+        },
+        onDragEnd: () => { setDragCabId(null); setDragCabOver(null) },
+      },
         h('div', { className: 'pl-row' },
+          h('span', { className: 'pl-drag-handle', title: t('拖动调整顺序', 'Drag to reorder'), 'aria-hidden': 'true' }, '⠿'),
           h('label', { className: 'pl-check', title: preview },
             h('input', {
               type: 'checkbox',
@@ -2220,6 +2434,9 @@ function Library({ ui }) {
           h('div', { className: 'pl-row', role: 'group', 'aria-label': (entry.name || '') + t('的用法', ' usage') },
             h('button', { type: 'button', className: mode === 'blend' ? 'pl-primary' : '', 'aria-pressed': mode === 'blend', onClick: () => setEntryMode(entry, 'blend'), disabled: cabSaving }, t('融合', 'Blend')),
             h('button', { type: 'button', className: mode === 'prefix' ? 'pl-primary' : '', 'aria-pressed': mode === 'prefix', onClick: () => setEntryMode(entry, 'prefix'), disabled: cabSaving }, t('前置', 'Prefix'))),
+          h('div', { className: 'pl-row', role: 'group', 'aria-label': t('调整顺序：', 'Reorder ') + (entry.name || '') },
+            h('button', { type: 'button', className: 'pl-small', 'aria-label': t('上移 ', 'Move up ') + (entry.name || ''), onClick: () => moveCabinet(idx, -1), disabled: cabSaving || idx === 0 }, '↑'),
+            h('button', { type: 'button', className: 'pl-small', 'aria-label': t('下移 ', 'Move down ') + (entry.name || ''), onClick: () => moveCabinet(idx, 1), disabled: cabSaving || idx === list.length - 1 }, '↓')),
           h('button', { type: 'button', 'aria-label': t('编辑 ', 'Edit ') + (entry.name || ''), onClick: () => openEditor(entry), disabled: cabSaving }, t('编辑', 'Edit'))),
         order >= 0 ? h('div', { className: 'pl-muted' }, t('已选入融合', 'Selected for blending')) : null,
         preview ? h('div', { className: 'pl-muted' }, preview.length > 160 ? preview.slice(0, 160) + '…' : preview) : null,
@@ -2269,10 +2486,8 @@ function Library({ ui }) {
         h('h3', null, t('提示词柜', 'Prompt cabinet')),
         h('button', { type: 'button', className: 'pl-primary', onClick: () => openEditor(null), disabled: cabSaving || cabLoading }, t('添加条目', 'Add entry')),
         h('button', { type: 'button', onClick: loadCabinet, disabled: isBusy || cabLoading || cabSaving }, t('刷新', 'Refresh'))),
-      h('div', { className: 'pl-muted' }, t('勾选条目后可逐条切换用法。融合会交给模型改写，前置会按勾选顺序原样插入开头。', 'Check entries to choose how each is used. Blend lets the model rewrite it; Prefix inserts it verbatim at the start in checked order.')),
-      selected.length
-        ? h('div', { className: 'pl-muted' }, t('已选入融合（' + selected.length + '）', 'Selected for blending (' + selected.length + ')'))
-        : null,
+      h('div', { className: 'pl-muted' }, t('可拖动卡片或用 ↑/↓ 调整永久顺序；勾选后可在下方已选栏调整生效顺序。融合交给模型改写，前置按已选顺序原样插入开头。', 'Drag cards or use ↑/↓ to change permanent order; adjust checked order below. Blend lets the model rewrite it; Prefix inserts it verbatim at the start in checked order.')),
+      selectedBar,
       editor,
       cabLoading && !rows.length
         ? h('div', { className: 'pl-muted' }, t('加载中…', 'Loading…'))

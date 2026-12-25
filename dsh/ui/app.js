@@ -88,6 +88,16 @@ const PROMPT_LAB_CSS = `
 .pl-mode-tabs { border-bottom: 1px solid var(--dsw-alias-border-l1); padding-bottom: 4px; }
 .pl-scroll { max-height: 260px; overflow: auto; padding-right: 4px; }
 .pl-hidden { display: none; }
+.pl-drag-handle { color: var(--dsw-alias-label-secondary); cursor: grab; user-select: none; padding: 0 3px; font-size: 13px; line-height: 1; }
+.pl-drag-handle:active { cursor: grabbing; }
+.pl-dragging { opacity: 0.45; }
+.pl-drop-before { box-shadow: inset 0 2px 0 var(--dsw-alias-brand-primary); }
+.pl-drop-after { box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary); }
+.pl-sel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-overlay); }
+.pl-sel-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); font-size: 12px; cursor: grab; }
+.pl-sel-chip.pl-drop-before { box-shadow: -2px 0 0 var(--dsw-alias-brand-primary); }
+.pl-sel-chip.pl-drop-after { box-shadow: 2px 0 0 var(--dsw-alias-brand-primary); }
+.pl-root .pl-sel-chip button { padding: 0 4px; border: 0; background: transparent; font-size: 11px; border-radius: 4px; line-height: 1.3; }
 @keyframes pl-spin { to { transform: rotate(360deg); } }
 @keyframes pl-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(280%); } }
 @media (max-width: 960px) {

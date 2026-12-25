@@ -594,6 +594,14 @@ test('cabinet CRUD validates versions and serializes concurrent writes', { timeo
   const finalItems = ok(await f.call('cabinet'), 'cabinet final').items
   assert.equal(finalItems.find((item) => item.id === ink.id).version, 3)
   assert.equal(f.state.maxInFlight.get('cabinet'), 1)
+
+  // 永久排序：反转顺序并校验错误分支
+  const reversedIds = finalItems.map((item) => item.id).reverse()
+  const reordered = ok(await f.call('cabinet', { action: 'reorder', ids: reversedIds }), 'reorder cabinet').items
+  assert.deepEqual(reordered.map((item) => item.id), reversedIds)
+  assert.deepEqual(ok(await f.call('cabinet'), 'cabinet after reorder').items.map((item) => item.id), reversedIds)
+  fail(await f.call('cabinet', { action: 'reorder', ids: [reversedIds[0]] }), 'reorder missing id')
+  fail(await f.call('cabinet', { action: 'reorder', ids: [reversedIds[0], reversedIds[0], reversedIds[1]] }), 'reorder duplicate id')
 })
 
 test('rules persist to storage, keep a previous backup and affect config', { timeout: 20000 }, async (t) => {

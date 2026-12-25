@@ -609,6 +609,16 @@ test('cabinet entries persist and ordered prefixes coexist with blended directio
     assert.ok(f.state.requests.at(-1).messages.at(-1).content.includes(second.text))
     const after = (await f.api('/api/cabinet')).body.items
     assert.deepEqual(after, [edited, first, second])
+    // 永久排序：合法重排、重复/缺失校验
+    const reordered = await write({ action: 'reorder', ids: [second.id, edited.id, first.id] })
+    assert.deepEqual(reordered.items.map(item => item.id), [second.id, edited.id, first.id])
+    assert.deepEqual(JSON.parse(readFileSync(join(f.logDir, '..', 'prompt-cabinet.json'))).map(item => item.id), [second.id, edited.id, first.id])
+    assert.equal((await f.api('/api/cabinet', { action: 'reorder', ids: [second.id, second.id, first.id] })).status, 400)
+    assert.equal((await f.api('/api/cabinet', { action: 'reorder', ids: [second.id, first.id] })).status, 409)
+    assert.equal((await f.api('/api/cabinet', { action: 'reorder', ids: [second.id, first.id, 'unknown'] })).status, 409)
+    assert.equal((await f.api('/api/cabinet', { action: 'reorder', ids: 'bad' })).status, 400)
+    // 恢复原顺序以继续后续断言
+    await write({ action: 'reorder', ids: [edited.id, first.id, second.id] })
     const renamed = await write({ action: 'update', id: second.id, version: second.version, name: 'Grain', text: second.text })
     assert.equal(renamed.items[2].mode, 'prefix')
     const calls = f.state.chatCalls

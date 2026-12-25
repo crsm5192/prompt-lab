@@ -137,6 +137,26 @@ function Composer({ ui }) {
   const setCabMode = (entry, value) => {
     setDraft({ blendModes: Object.assign({}, cabModes, { [entry.id]: value === 'prefix' ? 'prefix' : 'blend' }) })
   }
+  const [dragSelId, setDragSelId] = useState(null)
+  const [dragSelOver, setDragSelOver] = useState(null)
+  const moveCabSelected = (id, delta) => {
+    const idx = cabIds.indexOf(id)
+    const target = idx + delta
+    if (idx < 0 || target < 0 || target >= cabIds.length) return
+    const next = cabIds.slice()
+    const moved = next.splice(idx, 1)[0]
+    next.splice(target, 0, moved)
+    setDraft({ blendIds: next })
+  }
+  const dropCabSelected = (fromId, toId, after) => {
+    if (!fromId || !toId || fromId === toId) return
+    const next = cabIds.filter((id) => id !== fromId)
+    const idx = next.indexOf(toId)
+    if (idx < 0) return
+    next.splice(after ? idx + 1 : idx, 0, fromId)
+    if (next.every((id, i) => id === cabIds[i])) return
+    setDraft({ blendIds: next })
+  }
 
   // ── 相机角度 ────────────────────────────────────────────────────────────
   const camCfg = cfg.camera && typeof cfg.camera === 'object' ? cfg.camera : null
@@ -520,6 +540,50 @@ function Composer({ ui }) {
   // ── 渲染：提示词柜选择 ──────────────────────────────────────────────────
   const renderCabinetCard = () => {
     if (activeTab === 'iterate') return null
+    const selectedBar = cabIds.length
+      ? h('div', { className: 'pl-sel-bar', role: 'region', 'aria-label': t('已选条目顺序', 'Selected entry order') },
+        h('span', { className: 'pl-muted' }, t('已选顺序：', 'Order: ')),
+        cabIds.map((id, idx) => {
+          const entry = cabList.find((e) => e.id === id)
+          if (!entry) return null
+          const name = String(entry.name || entry.id)
+          const isOver = dragSelOver && dragSelOver.id === id
+          const cls = 'pl-sel-chip'
+            + (dragSelId === id ? ' pl-dragging' : '')
+            + (isOver ? (dragSelOver.after ? ' pl-drop-after' : ' pl-drop-before') : '')
+          return h('div', {
+            key: 'sel-' + id,
+            className: cls,
+            draggable: !isBusy && cabIds.length > 1,
+            onDragStart: (e) => {
+              setDragSelId(id)
+              if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id) }
+            },
+            onDragOver: (e) => {
+              if (!dragSelId || dragSelId === id) return
+              e.preventDefault()
+              const rect = e.currentTarget.getBoundingClientRect ? e.currentTarget.getBoundingClientRect() : { left: 0, width: 1 }
+              const after = (e.clientX - rect.left) > rect.width / 2
+              setDragSelOver({ id, after })
+            },
+            onDragLeave: () => { if (dragSelOver && dragSelOver.id === id) setDragSelOver(null) },
+            onDrop: (e) => {
+              if (!dragSelId || dragSelId === id) return
+              e.preventDefault()
+              const after = !!(dragSelOver && dragSelOver.id === id && dragSelOver.after)
+              const from = dragSelId
+              setDragSelId(null)
+              setDragSelOver(null)
+              dropCabSelected(from, id, after)
+            },
+            onDragEnd: () => { setDragSelId(null); setDragSelOver(null) },
+          },
+          h('span', { title: name }, (idx + 1) + '. ' + name),
+          h('button', { type: 'button', disabled: isBusy || idx === 0, 'aria-label': t('前移已选 ', 'Move selected earlier ') + name, onClick: () => moveCabSelected(id, -1) }, '←'),
+          h('button', { type: 'button', disabled: isBusy || idx === cabIds.length - 1, 'aria-label': t('后移已选 ', 'Move selected later ') + name, onClick: () => moveCabSelected(id, 1) }, '→'),
+          h('button', { type: 'button', disabled: isBusy, 'aria-label': t('取消勾选 ', 'Uncheck ') + name, onClick: () => toggleCab(entry, false) }, '×'))
+        }))
+      : null
     const rows = cabList.map((entry) => {
       const order = cabIds.indexOf(entry.id)
       const checked = order >= 0
@@ -553,6 +617,7 @@ function Composer({ ui }) {
           disabled: isBusy,
           onClick: () => { if (typeof go === 'function') go('vault') },
         }, t('管理提示词柜', 'Manage cabinet'))),
+      selectedBar,
       cabList.length
         ? h('div', { className: 'pl-stack pl-scroll' }, rows)
         : (cabinetLoading
@@ -560,7 +625,7 @@ function Composer({ ui }) {
           : (cabinetError
             ? h('div', { className: 'pl-warn' }, t('提示词柜读取失败：', 'Failed to load prompt cabinet: ') + cabinetError)
             : h('div', { className: 'pl-muted' }, t('还没有条目，可点右上角「管理提示词柜」添加。', 'No entries yet. Click "Manage cabinet" above to add some.')))),
-      h('div', { className: 'pl-muted' }, t('勾选条目后可逐条切换用法。融合会交给模型改写，前置会按勾选顺序原样插入开头；选择在创作与资料库之间共用并随草稿保留。', 'Check entries and switch each usage mode. Blend lets the model rewrite them; Prefix inserts them verbatim at the start in checked order. The selection is shared between Create and Library and kept with the draft.')))
+      h('div', { className: 'pl-muted' }, t('勾选后可在上方调整生效顺序；永久排序请点右上角「管理提示词柜」。融合交给模型改写，前置按已选顺序原样插入开头；选择在创作与资料库之间共用并随草稿保留。', 'Adjust checked order above; click "Manage cabinet" to change permanent order. Blend lets the model rewrite them; Prefix inserts them verbatim at the start in checked order.')))
   }
 
   // ── 渲染：相机角度（折叠卡片）────────────────────────────────────────────

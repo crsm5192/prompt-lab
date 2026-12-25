@@ -71,6 +71,15 @@ test('提示词柜：create/update/delete 走异步 put，list/select 同步返�
   // 版本冲突 409
   await assert.rejects(async () => cabinet.change('update', { id: created[0].id, version: 1, name: 'x', text: 'y' }), (e) => e.status === 409)
 
+  // 永久排序：校验重排与异常入参
+  const two = await cabinet.change('create', entry({ name: 'Grain', text: 'film grain', mode: 'blend' }))
+  const reordered = await cabinet.change('reorder', { ids: [two[1].id, two[0].id] })
+  assert.deepEqual(reordered.map((e) => e.id), [two[1].id, two[0].id])
+  assert.deepEqual(cabinet.list().map((e) => e.id), [two[1].id, two[0].id])
+  await assert.rejects(async () => cabinet.change('reorder', { ids: [two[0].id, two[0].id] }), (e) => e.status === 400)
+  await assert.rejects(async () => cabinet.change('reorder', { ids: [two[0].id] }), (e) => e.status === 409)
+  await cabinet.change('delete', { id: two[1].id, version: two[1].version })
+
   const removed = await cabinet.change('delete', { id: created[0].id, version: 2 })
   assert.deepEqual(removed, [])
   assert.deepEqual(cabinet.list(), [])

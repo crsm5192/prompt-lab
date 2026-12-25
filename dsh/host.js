@@ -458,7 +458,7 @@ export async function apply(ctx) {
       }
       if (!isPlainObject(body)) throw inputError('提示词柜请求格式无效')
       const action = asString(body.action)
-      if (!['create', 'update', 'delete'].includes(action)) {
+      if (!['create', 'update', 'delete', 'reorder'].includes(action)) {
         throw inputError(`未知提示词柜操作：${action || '(空)'}`)
       }
       const items = await serializedCabinet.change(action, body)

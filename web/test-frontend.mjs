@@ -109,6 +109,54 @@ test('composition selection is submitted for generation and refinement', async (
   assert.equal(requests.every(r => r.path === '/compose'), true)
 })
 
+test('cabinet supports reordering both permanent list and selected execution order', async () => {
+  const { document } = parseHTML(source)
+  const requests = []
+  const state = { family: 'anima', cabinetIds: ['second', 'first'], cabinetModes: new Map([['first', 'prefix'], ['second', 'blend']]) }
+  const cabinetItems = [
+    { id: 'first', name: 'Ink', text: 'ink', mode: 'prefix' },
+    { id: 'second', name: 'Grain', text: 'grain', mode: 'blend' },
+    { id: 'third', name: 'Light', text: 'light', mode: 'blend' },
+  ]
+  const context = {
+    document,
+    $: (id) => document.getElementById(id),
+    state,
+    cabinetItems,
+    savingCabinet: false,
+    post: async (path, payload) => {
+      requests.push({ path, payload })
+      if (path === '/cabinet' && payload.action === 'reorder') {
+        const byId = new Map(cabinetItems.map(item => [item.id, item]))
+        return { items: payload.ids.map(id => byId.get(id)) }
+      }
+      return { items: cabinetItems }
+    },
+  }
+  const code = segment('function cabinetSelection(', 'function editCabinet(')
+  vm.runInNewContext(code + '; renderCabinet();', context)
+
+  // 已选顺序栏：初始为 [second, first]，点第二项（first）的 ← 后应变为 [first, second]
+  const selChipsBefore = document.querySelectorAll('#cabinetSelected .cabinet-sel-item')
+  assert.equal(selChipsBefore.length, 2)
+  selChipsBefore[1].querySelector('button[aria-label="前移已选 Ink"]').click()
+  assert.deepEqual(state.cabinetIds, ['first', 'second'])
+  assert.deepEqual(
+    vm.runInNewContext('cabinetSelection()', context).map(x => x.id),
+    ['first', 'second'],
+  )
+
+  // 永久排序：点第二项（Grain）的 ↑ 应触发 /cabinet reorder [second, first, third] 且保留已选顺序
+  const upGrain = document.querySelector('.cabinet-order button[aria-label="上移 Grain"]')
+  upGrain.click()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/cabinet')
+  assert.equal(JSON.stringify(requests[0].payload), JSON.stringify({ action: 'reorder', ids: ['second', 'first', 'third'] }))
+  assert.deepEqual(cabinetItems.map(item => item.id), ['second', 'first', 'third'])
+  assert.deepEqual(state.cabinetIds, ['first', 'second'])
+})
+
 test('VLM form saves and reloads its own connection, model, effort and key state', async () => {
   const { document } = parseHTML(source)
   const $ = id => document.getElementById(id)

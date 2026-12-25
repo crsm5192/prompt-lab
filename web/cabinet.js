@@ -22,6 +22,23 @@ export function createCabinetStore({ load, save }) {
 
   function change(action, body = {}) {
     const items = list()
+    if (action === 'reorder') {
+      const ids = body.ids
+      if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) {
+        throw inputError('无效的提示词柜排序列表')
+      }
+      if (new Set(ids).size !== ids.length) {
+        throw inputError('提示词柜排序列表包含重复条目')
+      }
+      const byId = new Map(items.map(entry => [entry.id, entry]))
+      if (ids.length !== items.length || ids.some(id => !byId.has(id))) {
+        throw Object.assign(new Error('条目已在别处修改或删除，请重新载入提示词柜。'), { status: 409 })
+      }
+      const reordered = ids.map(id => byId.get(id))
+      const saved = save(reordered)
+      if (saved && typeof saved.then === 'function') return saved.then(() => reordered)
+      return reordered
+    }
     const index = items.findIndex(entry => entry.id === body.id)
     if (action !== 'create' && (index < 0 || items[index].version !== body.version)) {
       throw Object.assign(new Error('条目已在别处修改或删除，请重新载入提示词柜。'), { status: 409 })

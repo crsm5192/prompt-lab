@@ -113,7 +113,7 @@ app.get('/api/cabinet', wrap(async (_req, res) => {
 
 app.post('/api/cabinet', wrap(async (req, res) => {
   const body = req.body || {}
-  if (!['create', 'update', 'delete'].includes(body.action)) throw inputError('未知的提示词柜操作')
+  if (!['create', 'update', 'delete', 'reorder'].includes(body.action)) throw inputError('未知的提示词柜操作')
   res.json({ ok: true, items: cabinet.change(body.action, body) })
 }))
 
