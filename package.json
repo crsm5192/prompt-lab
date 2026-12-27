@@ -1,6 +1,6 @@
 {
   "name": "prompt-lab-dsh",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local-first AI image prompt studio for DeepSeek Harness and standalone web deployment.",
   "type": "module",
   "license": "MIT",
@@ -11,7 +11,7 @@
     "url": "git+https://github.com/crsm5192/prompt-lab.git"
   },
   "engines": {
-    "dsh": "^0.3.0-rc.4",
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-rc.1",
     "node": ">=22.0.0"
   },
   "main": "./dsh/host.js",
