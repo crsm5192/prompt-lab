@@ -5,7 +5,7 @@ import { searchCharacter, verifyAnchors, applyAnchorFix } from './character.js'
 import { detectRefusal, extractTagsFromVlm } from './vlm.js'
 import { imageMetadata } from './image-meta.js'
 import { qualityDirection } from './art-direction.js'
-import { bboxTargetSize } from './moss-bbox.js'
+import { bboxPlan } from './moss-bbox.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout } from './output.js'
@@ -367,13 +367,16 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const allowLayout = bboxStyle || (f.kind === 'NL+layout' && wantsLayout(payload))
 
     // 提示词：要求它「只输出提示词」，不要解释；并明确这是本地出图用的技术输入
-    const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle, allowLayout })
+    const plan = layout?.plan
+    const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle, allowLayout, ...plan })
     const ask = [
       '请直接观察这张图片，输出符合上述目标模型族规范的提示词。',
       '要求：',
       '1. 只输出 JSON（格式见上），不要任何解释、不要 markdown 代码块。',
-      repairInstruction(f, layout?.issues || [], { bboxStyle, allowLayout, mode: 'reverse', targetSize: layout?.targetSize }),
-      qualityDirection({ familyKind: f.kind, bboxStyle, allowLayout }, 'reverse'),
+      repairInstruction(f, layout?.issues || [], { bboxStyle, allowLayout, mode: 'reverse', ...plan }),
+      qualityDirection({ familyKind: f.kind, bboxStyle, allowLayout, fit: plan?.fit }, 'reverse'),
+      ...(plan?.draftSize && plan.draftSize !== plan.targetSize
+        ? ['请只按识图像素标框并写明草稿宽高，由工作台进行最终画布换算。' + (plan.fit === 'contain' ? '在全局描述中让已有背景自然延展至画面边缘。' : '')] : []),
       ...(asString(payload.hardNote).trim() ? [`用户硬约束：${asString(payload.hardNote).trim()}`] : []),
       ...(asString(payload.note).trim() ? [`补充要求：${asString(payload.note).trim()}`] : []),
       ...(blend.length ? ['【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n' + JSON.stringify(blend)] : []),
@@ -590,20 +593,20 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
   }
 
   // Validate the completed output, including salvage and reverse paths.
-  function finishResult(result, family, retried = false, payload = {}, repairAttempts = retried ? 1 : 0, prefixes = []) {
+  function finishResult(result, family, retried, payload, repairAttempts, prefixes, opts) {
     result.notes = Array.isArray(result.notes) ? result.notes : []
-    const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
-    const allowLayout = bboxStyle || payload.mode !== 'reverse' || wantsLayout(payload)
-    const opts = { bboxStyle, allowLayout, mode: payload.mode, targetSize: bboxStyle ? payload.targetSize : '' }
+    const { bboxStyle, allowLayout } = opts
     // 先编译，再写入 summary.caption；绝不在 JSON 外拼接提示词柜前缀。
     try { if (allowLayout) compileResultLayout(result, family, opts) } catch (e) { throw Object.assign(e, { status: 502 }) }
+    // From here on, validate only the compiled target grid, including after adding prefixes.
+    const finalOpts = { ...opts, draftSize: opts.targetSize }
     if (family?.kind === 'NL+layout') result.bboxStyle = bboxStyle
-    if (prefixes.length && !validateOutput(result.positive, family, result.params, opts).unusable) {
+    if (prefixes.length && !validateOutput(result.positive, family, result.params, finalOpts).unusable) {
       result.positive = prependEntries(result.positive, prefixes, family)
     }
     if (prefixes.length || result.layout) result.length = measureLength(result.positive, family, rules)
     if (prefixes.length && !bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
-    result.validation = { ...validateOutput(result.positive, family, result.params, opts), retried }
+    result.validation = { ...validateOutput(result.positive, family, result.params, finalOpts), retried }
     result.quality = { ...reviewPrompt(result, family, payload), retried, repairAttempts }
     if (bboxStyle && !result.validation.valid) throw Object.assign(new Error('MOSS Layout 校验失败：' + result.validation.issues.join('；')), { status: 502 })
     if (result.validation.unusable) throw Object.assign(new Error('模型未返回可用提示词'), { status: 502 })
@@ -628,7 +631,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const family = familyOf(payload.family)
     const bboxStyle = payload.bboxStyle === true
     if (bboxStyle && (mode !== 'gen' || family?.kind !== 'NL+layout')) throw inputError('生成接口的 bboxStyle 仅适用于 MOSS 生成')
-    const opts = { mode, bboxStyle, targetSize: bboxStyle ? bboxTargetSize(payload) : '', allowLayout: mode !== 'reverse' || wantsLayout(payload) }
+    const opts = { mode, bboxStyle, ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || wantsLayout(payload) }
     const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, mode)
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
@@ -673,7 +676,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
         break
       }
     }
-    const finished = finishResult(result, family, repairAttempts > 0, { ...payload, ...opts }, repairAttempts, prefixes)
+    const finished = finishResult(result, family, repairAttempts > 0, { ...payload, ...opts }, repairAttempts, prefixes, opts)
     if (finished.quality.budget?.enforced) {
       const before = Math.max(measureLength(payload.positive, family)?.value || 0, first.length?.value || 0)
       if (before > finished.quality.budget.maxTokens) finished.notes.unshift(`已按迭代预算重组正文：约 ${before} → ${finished.length.value} token，上限 ${finished.quality.budget.maxTokens}；保留原设定与本轮修改。`)
@@ -693,12 +696,16 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
     const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
+    if (payload.layoutCanvas !== undefined && !bboxStyle) throw inputError('layoutCanvas 仅适用于 MOSS bbox 反推')
     const allowLayout = bboxStyle || (family?.kind === 'NL+layout' && wantsLayout(payload))
     if (bboxStyle && config.vlm?.enabled === false) throw inputError('MOSS bbox 需要 VLM，请先启用视觉模型或关闭 bbox')
     // 坐标修正必须用同一幅图，不让纯文本模型从标签猜位置，也不二次读取路径或 URL。
     const image = bboxStyle ? await loadImageForVlm(payload) : null
-    const layout = image ? { image, targetSize: bboxTargetSize(payload, image.meta) } : null
-    const validationOpts = { bboxStyle, allowLayout, mode: 'reverse', targetSize: layout?.targetSize }
+    const layout = image ? { image, plan: bboxPlan(payload, image.meta) } : null
+    if (payload.layoutCanvas && !layout.plan.sourceWidth && layout.plan.fit !== 'recompose') {
+      throw inputError('无法确定识图宽高，请重新上传可识别的图片或选择智能重构图')
+    }
+    const validationOpts = { bboxStyle, allowLayout, mode: 'reverse', ...layout?.plan }
     let result = await doReverseOnce(payload, blend, layout)
     const validation = validateOutput(result.positive, family, result.params, validationOpts)
     const retried = !validation.valid && payload.organize !== false
@@ -715,7 +722,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       result.notes.push(...correction.notes)
       result.length = checkLengthAndRepeat(result.positive, family, result.notes)
     }
-    return finishResult(result, family, retried, { ...payload, ...validationOpts }, retried ? 1 : 0, prefixes)
+    return finishResult(result, family, retried, { ...payload, ...validationOpts }, retried ? 1 : 0, prefixes, validationOpts)
   }
 
   /** 把各族风格档整理成「预设」视图。 */

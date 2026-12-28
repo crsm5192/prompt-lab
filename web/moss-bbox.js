@@ -3,7 +3,7 @@ export function bboxInstruction(size = '') {
   return '【MOSS bbox · Layout JSON】本次必须使用 Layout；不要输出普通段落、标签串或方括号分区文本。'
     + '在约定的 JSON 信封内，positive 直接放一个 Layout 草稿对象，不加代码块。'
     + '草稿仅含 width、height、bbox_coord_space="abs"、bbox_format="xyxy"、summary、items。'
-    + (size ? `画布固定为 ${size}（宽×高），所有框使用该画布的像素。` : '有原图时保持原图画幅，否则按需求和构图选画幅，宽高均为 16 的正整数倍。')
+    + (size ? `草稿画布固定为 ${size}（宽×高），所有框使用该画布的像素。此尺寸优先于文字中的尺寸，不要调整、取整或交换宽高。` : '有原图时保持原图画幅，否则按需求和构图选画幅，宽高均为 16 的正整数倍。')
     + 'params.size 写对应的 WIDTHxHEIGHT。summary.caption 写指定触发词与全局场景、构图、风格和光色；summary.canvas 用 single、multi_panel 或 collage。'
     + 'items 是非空扁平数组。每项含 label（object、character 或 text）、英文 caption 和 bbox；文字项另用 text 逐字保留原文。'
     + '将人物特征、姿态、接触和遮挡绑定到对应元素。bbox 用左上角原点的实际像素 [x1,y1,x2,y2]，'
@@ -27,14 +27,30 @@ function requestedCanvas(value) {
   return ''
 }
 
-/** 显式画布优先；反推按送给 VLM 的图片尺寸对齐，浏览器尺寸只补充未识别的图片头。 */
+const pixel = n => Number.isSafeInteger(n) && n > 0
+const align = n => Math.max(16, Math.round(n / 16) * 16)
+
+/** Separate the model's pixel grid from the output grid, including during repairs. */
+export function bboxPlan(payload, image) {
+  const canvas = payload.layoutCanvas
+  const fit = canvas?.fit || 'contain'
+  const meta = image && payload.imageB64 ? payload.imageMeta : null
+  const source = pixel(image?.imageWidth) && pixel(image?.imageHeight) ? image : meta
+  const w = source?.imageWidth, h = source?.imageHeight
+  const known = pixel(w) && pixel(h)
+  const ow = meta?.originalWidth, oh = meta?.originalHeight
+  // Only a proportional downscale (±0.5 px per axis) can describe this upload.
+  const original = known && meta?.imageResized === true && pixel(ow) && pixel(oh) && ow >= w && oh >= h
+    && (meta.imageWidth === undefined || meta.imageWidth === w) && (meta.imageHeight === undefined || meta.imageHeight === h)
+    && Math.abs(w * oh - h * ow) <= (ow + oh) / 2 && pixel(align(ow)) && pixel(align(oh))
+  const targetSize = canvas ? `${canvas.width}x${canvas.height}`
+    : requestedCanvas(payload.hardNote) || requestedCanvas(image ? payload.note : payload.brief)
+      || (known ? `${align(original ? ow : w)}x${align(original ? oh : h)}` : '')
+  const draftSize = known && fit !== 'recompose' ? `${w}x${h}` : targetSize
+  return { targetSize, draftSize, fit, ...(known ? { sourceWidth: w, sourceHeight: h } : {}),
+    key: canvas ? `${targetSize}:${fit}` : 'auto' }
+}
+
 export function bboxTargetSize(payload, image) {
-  const requested = requestedCanvas(payload.hardNote) || requestedCanvas(image ? payload.note : payload.brief)
-  if (requested || !image) return requested
-  const meta = image.imageWidth && image.imageHeight ? image : payload.imageB64 && payload.imageMeta
-  const align = n => Math.max(16, Math.round(n / 16) * 16)
-  if ([meta?.imageWidth, meta?.imageHeight].every(n => Number.isSafeInteger(n) && n > 0)) {
-    return `${align(meta.imageWidth)}x${align(meta.imageHeight)}`
-  }
-  return ''
+  return bboxPlan(payload, image).targetSize
 }

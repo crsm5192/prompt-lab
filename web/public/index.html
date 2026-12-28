@@ -270,6 +270,39 @@
   .refcard .ruri { font-family: var(--mono); font-size: 10.5px; color: var(--dim); word-break: break-all; }
   .refcard .rabstract { margin-top: 4px; color: var(--text); opacity: .85; }
   .refcard .rscore { font-size: 10px; color: var(--accent); }
+  /* MOSS 画布设置与构图预览 */
+  .pl-canvas-block { display: flex; flex-direction: column; gap: 8px; padding: 10px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .pl-canvas-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .pl-canvas-title { font-size: 13px; font-weight: 600; }
+  .pl-canvas-inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; color: var(--dim); }
+  .pl-canvas-inline select { width: auto; padding: 4px 8px; font-size: 12px; }
+  .pl-canvas-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; color: var(--dim); }
+  .pl-canvas-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+  .pl-canvas-axis { display: flex; flex-direction: column; gap: 3px; margin: 0; font-size: 12px; }
+  .pl-canvas-axis input { width: 96px; padding: 6px 8px; }
+  .pl-canvas-lock { display: inline-flex; align-items: center; gap: 5px; margin: 0 0 6px; font-size: 12px; color: var(--dim); cursor: pointer; }
+  .pl-canvas-lock input { width: auto; }
+  .pl-canvas-fit { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; color: var(--dim); }
+  .pl-canvas-fit select { width: auto; padding: 5px 8px; font-size: 12px; }
+  .pl-canvas-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .pl-canvas-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; white-space: nowrap; }
+  .pl-canvas-chip-ok { color: var(--ok); border-color: var(--ok); }
+  .pl-error { color: var(--err); font-size: 12px; }
+  button.pl-suggest { border-style: dashed; font-size: 12px; padding: 5px 10px; }
+  .pl-preview { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; min-width: 0; }
+  .pl-preview-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; color: var(--dim); }
+  .pl-status-ok { color: var(--ok); }
+  .pl-status-err { color: var(--err); }
+  .pl-preview-stage { position: relative; width: 100%; max-width: 360px; margin: 0 auto; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg); }
+  .pl-preview-bg { position: absolute; display: block; max-width: none; object-fit: fill; opacity: .5; pointer-events: none; user-select: none; }
+  .pl-preview-box { position: absolute; border: 2px solid currentColor; background: color-mix(in srgb, currentColor 12%, transparent); border-radius: 4px; pointer-events: none; min-width: 2px; min-height: 2px; }
+  .pl-preview-box-num { position: absolute; top: 0; left: 0; padding: 0 4px; font-size: 11px; line-height: 16px; font-weight: 700; background: currentColor; color: #fff; border-radius: 0 0 4px 0; }
+  .pl-preview-legend { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+  .pl-preview-legend-item { display: flex; align-items: flex-start; gap: 6px; font-size: 12.5px; }
+  .pl-preview-legend-num { min-width: 18px; height: 18px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: #fff; flex: none; }
+  .pl-preview-legend-text { word-break: break-word; min-width: 0; }
+  .pl-preview-legend-label { color: var(--dim); margin-right: 4px; }
+  @media (max-width: 480px) { .pl-canvas-axis input { width: 84px; } .pl-preview-stage { max-width: 100%; } }
 </style>
 </head>
 <body>
@@ -514,14 +547,17 @@
         <h3>结果</h3>
         <div id="taskProgress" class="task-progress hidden"><span class="spin" aria-hidden="true"></span><span id="taskLabel"></span><span id="taskElapsed"></span></div>
         <div class="note warn hidden" id="bboxPrevious" role="status">bbox 开关已更改。下方仍是上次结果，重新运行后更新。</div>
+        <div class="note warn hidden" id="canvasPrevious" role="status"></div>
         <label>正向提示词</label>
         <textarea id="outPos" class="mono" readonly style="min-height:120px"></textarea>
         <div class="len" id="outLen"></div>
         <div class="row">
           <button class="btn" id="copyPos">复制正向</button>
+          <button class="btn hidden" id="copyLayoutFull" title="复制包含 width/height 的完整 Layout JSON">复制完整 JSON</button>
           <button class="btn" id="toRefine">拿去润色</button>
           <button class="btn" id="toIterate">拿去迭代</button>
         </div>
+        <div id="plPreview" class="pl-preview hidden" aria-live="polite"></div>
         <div class="kv" id="outKv"></div>
         <ul class="notes" id="outNotes"></ul>
       </div>
@@ -539,6 +575,32 @@
             <input type="checkbox" role="switch" id="genBboxStyle" aria-describedby="genBboxHint" autocomplete="off"><span aria-hidden="true"></span>
           </label>
           <div class="hint" id="genBboxHint">按需求和构图安排元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。</div>
+          <div class="pl-canvas-block hidden" id="genCanvasBlock">
+            <div class="pl-canvas-head">
+              <span class="pl-canvas-title">画布设置</span>
+              <label class="pl-canvas-inline">模式
+                <select id="genCanvasMode">
+                  <option value="auto">自动</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </label>
+            </div>
+            <div class="pl-canvas-meta" id="genCanvasMeta"></div>
+            <div class="pl-canvas-fields">
+              <label class="pl-canvas-axis">宽（px）
+                <input id="genCanvasWidth" type="text" inputmode="numeric" placeholder="自动" autocomplete="off">
+              </label>
+              <label class="pl-canvas-axis">高（px）
+                <input id="genCanvasHeight" type="text" inputmode="numeric" placeholder="自动" autocomplete="off">
+              </label>
+              <label class="pl-canvas-lock"><input type="checkbox" id="genCanvasLock"> 锁定宽高比</label>
+              <button class="btn" type="button" id="genCanvasSwap">交换</button>
+            </div>
+            <div class="pl-canvas-presets" id="genCanvasPresets" role="group" aria-label="快捷尺寸"></div>
+            <div class="pl-canvas-presets"><button class="btn pl-suggest hidden" type="button" id="genCanvasSuggest"></button></div>
+            <div class="pl-error hidden" id="genCanvasError" role="status"></div>
+            <div class="hint" id="genCanvasHint"></div>
+          </div>
         </div>
         <div class="row">
           <button class="btn primary" id="runGen">生成提示词</button>
@@ -574,6 +636,41 @@
             <input type="checkbox" role="switch" id="bboxStyle" aria-describedby="bboxHint" autocomplete="off"><span aria-hidden="true"></span>
           </label>
           <div class="hint" id="bboxHint">按图片定位元素，输出单行 JSON（bbox_coord_space: abs_centralized，bbox_format: yxyx）。开启后只用 VLM，不降级到 WD14。</div>
+          <div class="pl-canvas-block hidden" id="reverseCanvasBlock">
+            <div class="pl-canvas-head">
+              <span class="pl-canvas-title">画布设置</span>
+              <label class="pl-canvas-inline">模式
+                <select id="reverseCanvasMode">
+                  <option value="original">跟随原图</option>
+                  <option value="custom">自定义</option>
+                </select>
+              </label>
+            </div>
+            <div class="pl-canvas-meta" id="reverseCanvasMeta"></div>
+            <div class="pl-canvas-fields">
+              <label class="pl-canvas-axis">宽（px）
+                <input id="reverseCanvasWidth" type="text" inputmode="numeric" placeholder="跟随原图" autocomplete="off">
+              </label>
+              <label class="pl-canvas-axis">高（px）
+                <input id="reverseCanvasHeight" type="text" inputmode="numeric" placeholder="跟随原图" autocomplete="off">
+              </label>
+              <label class="pl-canvas-lock"><input type="checkbox" id="reverseCanvasLock"> 锁定宽高比</label>
+              <button class="btn" type="button" id="reverseCanvasSwap">交换</button>
+            </div>
+            <div class="pl-canvas-presets" id="reverseCanvasPresets" role="group" aria-label="快捷尺寸"></div>
+            <div class="pl-canvas-presets hidden" id="reverseCanvasFitRow">
+              <label class="pl-canvas-fit">异比例处理
+                <select id="reverseCanvasFit">
+                  <option value="contain">保持构图</option>
+                  <option value="recompose">智能重构图</option>
+                  <option value="stretch">强制拉伸</option>
+                </select>
+              </label>
+            </div>
+            <div class="pl-canvas-presets"><button class="btn pl-suggest hidden" type="button" id="reverseCanvasSuggest"></button></div>
+            <div class="pl-error hidden" id="reverseCanvasError" role="status"></div>
+            <div class="hint" id="reverseCanvasHint"></div>
+          </div>
         </div>
         <div class="row">
           <button class="btn primary" id="runReverse">反推</button>
@@ -802,7 +899,9 @@
     </div>
   </div>
 </div>
+</div>
 
+<script src="layout-canvas.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const ROUTE = '/api';
@@ -822,6 +921,9 @@ const state = {
   result: null,
   cabinetIds: [],
   cabinetModes: new Map(),
+  canvas: { gen: null, reverse: null },
+  imageId: 0,
+  imageDataUrl: null,
 };
 
 
@@ -872,6 +974,7 @@ function busy(kind) {
     button.textContent = caption;
     state.activeTask = null;
   }
+  if (typeof setCanvasDisabled === 'function') setCanvasDisabled(Boolean(kind));
 }
 /**
  * 复制到剪贴板。
@@ -946,11 +1049,384 @@ function syncBboxStyle() {
   $('organizeLabel').textContent = box.checked && !$('bboxStyleField').classList.contains('hidden')
     ? '格式有误时用原图重试一次' : '用 LLM 整理成目标族';
   const last = state.result;
-  const source = last?.engine ? box : last?.mode === 'gen' ? $('genBboxStyle') : null;
+  const source = last?.engine ? box : (last?._uiMode || last?.mode) === 'gen' ? $('genBboxStyle') : null;
   const changed = source && last.family === state.family && !$('bboxStyleField').classList.contains('hidden')
     && Boolean(source.checked) !== (last.bboxStyle === true);
   $('bboxPrevious').classList.toggle('hidden', !changed);
+  if (typeof syncAllCanvas === 'function') syncAllCanvas();
 }
+
+// ── MOSS bbox 画布：设置块 / 本地独立记忆 / 提交与预览 ───────────────────────
+const CANVAS_STORAGE_KEYS = { gen: 'plCanvas.gen', reverse: 'plCanvas.reverse' };
+const canvasApi = () => (typeof PLCanvas !== 'undefined' && PLCanvas && typeof PLCanvas.info === 'function' ? PLCanvas : null);
+const canvasMetaOf = (kind) => (kind === 'reverse' && state.imageMeta ? state.imageMeta : null);
+const canvasDraft = (kind) => {
+  state.canvas = state.canvas && typeof state.canvas === 'object' ? state.canvas : { gen: null, reverse: null };
+  return state.canvas[kind] || null;
+};
+function loadCanvasSettings() {
+  const c = canvasApi();
+  const out = { gen: null, reverse: null };
+  if (!c) return out;
+  for (const kind of ['gen', 'reverse']) {
+    try {
+      const raw = localStorage.getItem(CANVAS_STORAGE_KEYS[kind]);
+      if (raw) out[kind] = c.defaults(kind, JSON.parse(raw));
+    } catch { out[kind] = null; }
+  }
+  return out;
+}
+function saveCanvasSettings(kind, settings) {
+  const c = canvasApi();
+  if (!c) return;
+  try { localStorage.setItem(CANVAS_STORAGE_KEYS[kind], JSON.stringify(c.defaults(kind, settings))); } catch {}
+}
+function canvasSettingsOf(kind) {
+  const c = canvasApi();
+  if (!c) return null;
+  return c.defaults(kind, canvasDraft(kind));
+}
+function canvasInfoOf(kind, meta) {
+  const c = canvasApi();
+  const settings = canvasSettingsOf(kind);
+  if (!c || !settings) return null;
+  return c.info(settings, meta === undefined ? canvasMetaOf(kind) : meta, false);
+}
+function canvasSubmission(kind, meta) {
+  const c = canvasApi();
+  if (!c) return null;
+  const resolvedMeta = meta === undefined ? canvasMetaOf(kind) : meta;
+  const settings = c.defaults(kind, canvasDraft(kind));
+  const info = c.info(settings, resolvedMeta, false);
+  return {
+    canvas: info.canvas || null,
+    key: info.key ? String(info.key) : '',
+    fit: info.canvas && info.canvas.fit ? String(info.canvas.fit) : (settings.fit || 'contain'),
+    error: info.error ? String(info.error) : '',
+  };
+}
+function canvasIsMoss() {
+  const fam = (state.families || []).find((f) => f.id === state.family);
+  return !!fam && fam.kind === 'NL+layout';
+}
+function canvasIsBusy() { return !!state.activeTask || !!state.canvasBusy; }
+function canvasDimText(info, kind) {
+  if (info?.error) return '无效';
+  const w = info && info.width !== undefined && info.width !== null ? String(info.width) : '';
+  const h = info && info.height !== undefined && info.height !== null ? String(info.height) : '';
+  if (w && h) return w + ' × ' + h;
+  if (w || h) return w || h;
+  return kind === 'reverse' ? '跟随原图' : '自动';
+}
+function canvasMetaSpan(label, value) {
+  const span = document.createElement('span');
+  span.appendChild(document.createTextNode(label));
+  const strong = document.createElement('strong');
+  strong.textContent = value;
+  span.appendChild(strong);
+  return span;
+}
+function canvasEdit(kind, action, value, forceCustom) {
+  const c = canvasApi();
+  if (!c) return;
+  const meta = canvasMetaOf(kind);
+  let cur = canvasSettingsOf(kind);
+  if (forceCustom && cur.mode !== 'custom') cur = c.edit(cur, 'mode', 'custom', meta);
+  const next = c.edit(cur, action, value, meta);
+  state.canvas = state.canvas && typeof state.canvas === 'object' ? state.canvas : { gen: null, reverse: null };
+  state.canvas[kind] = next;
+  saveCanvasSettings(kind, next);
+  refreshCanvas(kind);
+}
+function refreshCanvas(kind) {
+  syncCanvas(kind);
+  if (kind === 'reverse' && state.result?.layoutPreview) renderPreview(state.result);
+  updateResultWarnings();
+}
+function syncCanvas(kind) {
+  const isReverse = kind === 'reverse';
+  const prefix = isReverse ? 'reverseCanvas' : 'genCanvas';
+  const block = $(prefix + 'Block');
+  const c = canvasApi();
+  if (!block || !c) return;
+  const moss = canvasIsMoss();
+  const bboxOn = isReverse
+    ? ($('bboxStyle')?.checked === true && $('engine')?.value !== 'wd14')
+    : ($('genBboxStyle')?.checked === true);
+  block.classList.toggle('hidden', !(moss && bboxOn));
+  const settings = canvasSettingsOf(kind);
+  const meta = canvasMetaOf(kind);
+  const info = c.info(settings, meta, false);
+  const busyNow = canvasIsBusy();
+  const isCustom = settings.mode === 'custom';
+  const modeEl = $(prefix + 'Mode');
+  if (modeEl) { modeEl.value = settings.mode; modeEl.disabled = busyNow; }
+  const wEl = $(prefix + 'Width');
+  const hEl = $(prefix + 'Height');
+  if (wEl) {
+    wEl.value = isCustom ? String(settings.width || '') : String(info.width || '');
+    wEl.placeholder = isCustom ? '16 的倍数' : (isReverse ? '跟随原图' : '自动');
+    wEl.disabled = busyNow;
+  }
+  if (hEl) {
+    hEl.value = isCustom ? String(settings.height || '') : String(info.height || '');
+    hEl.placeholder = isCustom ? '16 的倍数' : (isReverse ? '跟随原图' : '自动');
+    hEl.disabled = busyNow;
+  }
+  const lockEl = $(prefix + 'Lock');
+  if (lockEl) { lockEl.checked = !!settings.locked; lockEl.disabled = busyNow; }
+  const swapEl = $(prefix + 'Swap');
+  if (swapEl) swapEl.disabled = busyNow;
+  const metaEl = $(prefix + 'Meta');
+  if (metaEl) {
+    const bits = [];
+    if (isReverse && meta) {
+      const ow = Number(meta.originalWidth || meta.imageWidth || 0) || 0;
+      const oh = Number(meta.originalHeight || meta.imageHeight || 0) || 0;
+      const iw = Number(meta.imageWidth || 0) || 0;
+      const ih = Number(meta.imageHeight || 0) || 0;
+      if (ow && oh) bits.push(canvasMetaSpan('原图 ', ow + '×' + oh));
+      if (iw && ih) bits.push(canvasMetaSpan('识图 ', iw + '×' + ih));
+    }
+    bits.push(canvasMetaSpan('目标 ', canvasDimText(info, kind)));
+    metaEl.replaceChildren(...bits);
+  }
+  const presetsEl = $(prefix + 'Presets');
+  if (presetsEl) {
+    const presets = Array.isArray(c.presets) ? c.presets : [];
+    const buttons = presets.map((p) => {
+      const pw = Array.isArray(p) ? p[0] : p && p.width;
+      const ph = Array.isArray(p) ? p[1] : p && p.height;
+      if (!pw || !ph) return null;
+      const active = isCustom && Number(settings.width) === Number(pw) && Number(settings.height) === Number(ph);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn' + (active ? ' primary' : '');
+      b.textContent = pw + '×' + ph;
+      b.disabled = busyNow;
+      b.setAttribute('aria-pressed', String(active));
+      b.onclick = () => canvasEdit(kind, 'preset', [Number(pw), Number(ph)], true);
+      return b;
+    }).filter(Boolean);
+    presetsEl.replaceChildren(...buttons);
+  }
+  if (isReverse) {
+    const fitRow = $(prefix + 'FitRow');
+    const fitEl = $(prefix + 'Fit');
+    if (fitRow) fitRow.classList.toggle('hidden', !info.different);
+    if (fitEl) {
+      fitEl.value = ['contain', 'recompose', 'stretch'].includes(settings.fit) ? settings.fit : 'contain';
+      fitEl.disabled = busyNow;
+    }
+  }
+  const sugEl = $(prefix + 'Suggest');
+  if (sugEl) {
+    if (info.suggestion) {
+      sugEl.textContent = '建议改为 ' + info.suggestion[0] + '×' + info.suggestion[1] + '（点击应用，不会自动修改）';
+      sugEl.disabled = busyNow;
+      sugEl.classList.remove('hidden');
+    } else {
+      sugEl.classList.add('hidden');
+      sugEl.textContent = '';
+    }
+  }
+  const errEl = $(prefix + 'Error');
+  if (errEl) {
+    errEl.textContent = info.error || '';
+    errEl.classList.toggle('hidden', !info.error);
+  }
+  const hintEl = $(prefix + 'Hint');
+  if (hintEl) {
+    const parts = [];
+    if (info.summary) parts.push(String(info.summary));
+    if (info.notice) parts.push(String(info.notice));
+    if (info.error) parts.push('请修正后再提交');
+    else if (info.canvas) parts.push('画布校验通过');
+    else if (settings.mode === 'original') parts.push('跟随原图：上传图片后按原图对齐到 16 倍数');
+    else parts.push('自动：由模型按需求与构图选择画布');
+    hintEl.textContent = parts.join(' · ');
+  }
+}
+function syncAllCanvas() {
+  syncCanvas('gen');
+  syncCanvas('reverse');
+  if (state.result) renderPreview(state.result);
+  updateResultWarnings();
+}
+function setCanvasDisabled(flag) {
+  state.canvasBusy = !!flag;
+  syncAllCanvas();
+}
+function updateResultWarnings() {
+  const cp = $('canvasPrevious');
+  const bp = $('bboxPrevious');
+  const r = state.result;
+  if (!cp) return;
+  let msg = '';
+  if (r && typeof r === 'object' && r.bboxStyle === true) {
+    const mode = r._uiMode || r.mode || '';
+    const resFamily = r._uiFamily || r.family || '';
+    const curFamily = state.family || '';
+    if (['gen', 'reverse'].includes(mode)) {
+      const bboxOn = mode === 'gen'
+        ? $('genBboxStyle')?.checked === true
+        : ($('bboxStyle')?.checked === true && $('engine')?.value !== 'wd14');
+      const resKey = r._uiLayoutKey !== undefined && r._uiLayoutKey !== null
+        ? String(r._uiLayoutKey)
+        : (r.layoutKey !== undefined && r.layoutKey !== null ? String(r.layoutKey) : '');
+      const curInfo = typeof canvasInfoOf === 'function' ? canvasInfoOf(mode) : null;
+      const curKey = curInfo && curInfo.key !== undefined && curInfo.key !== null ? String(curInfo.key) : '';
+      if (resFamily && curFamily && resFamily !== curFamily) {
+        msg = '已切换模型族，下方仍是上次结果，重新运行后更新。';
+      } else if (mode === 'reverse' && $('engine')?.value === 'wd14') {
+        msg = '反推引擎已切换到 WD14，下方仍是上次的 bbox 结果，重新运行后更新。';
+      } else if (mode === 'reverse' && r._uiRevImageId !== undefined && r._uiRevImageId !== (state.imageId || 0)) {
+        msg = '反推图片已更换，下方仍是上一张图的结果，重新运行后更新。';
+      } else if (!bboxOn) {
+        msg = 'bbox 开关已关闭，下方仍是上次的 bbox 结果，重新运行后更新。';
+      } else if (resKey && curKey && resKey !== curKey) {
+        msg = '画布设置已更改，下方仍是上次画布的结果，重新运行后更新。';
+      }
+    }
+  }
+  cp.textContent = msg;
+  cp.classList.toggle('hidden', !msg);
+  if (msg && bp) bp.classList.add('hidden');
+}
+function renderPreview(r) {
+  const box = $('plPreview');
+  const copyBtn = $('copyLayoutFull');
+  const c = canvasApi();
+  let pv = null;
+  if (r && typeof r === 'object' && c) {
+    const image = r.layoutPreview && canvasIsMoss() && $('bboxStyle').checked && $('engine').value !== 'wd14'
+      ? { id: state.imageId, dataUrl: state.imageDataUrl, key: canvasInfoOf('reverse')?.key } : null;
+    try { pv = c.preview(r, false, image); } catch { pv = null; }
+  }
+  state.preview = pv;
+  if (copyBtn) copyBtn.classList.toggle('hidden', !pv);
+  if (!box) return;
+  if (!pv) {
+    box.replaceChildren();
+    box.classList.add('hidden');
+    return;
+  }
+  const pct = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0) + '%';
+  const boxColor = (i) => 'hsl(' + ((i * 67 + 210) % 360) + ' 72% 45%)';
+  const head = document.createElement('div');
+  head.className = 'pl-preview-head';
+  const spanWith = (label, value) => {
+    const s = document.createElement('span');
+    s.appendChild(document.createTextNode(label));
+    const b = document.createElement('strong');
+    b.textContent = value;
+    s.appendChild(b);
+    return s;
+  };
+  head.appendChild(spanWith('画布 ', String(pv.width) + '×' + String(pv.height)));
+  head.appendChild(spanWith('元素 ', String(pv.boxes.length)));
+  const ok = document.createElement('span');
+  ok.className = 'pl-status-ok';
+  ok.textContent = '校验通过';
+  head.appendChild(ok);
+  if (pv.summary) {
+    const s = document.createElement('span');
+    s.textContent = String(pv.summary);
+    head.appendChild(s);
+  }
+  const stage = document.createElement('div');
+  stage.className = 'pl-preview-stage';
+  stage.setAttribute('aria-hidden', 'true');
+  stage.style.maxWidth = Math.min(360, 480 * pv.width / pv.height) + 'px';
+  stage.style.aspectRatio = String(pv.width) + ' / ' + String(pv.height);
+  if (pv.overlay) {
+    const img = document.createElement('img');
+    img.className = 'pl-preview-bg';
+    img.src = state.imageDataUrl;
+    img.alt = '';
+    img.style.left = pct(pv.overlay.left);
+    img.style.top = pct(pv.overlay.top);
+    img.style.width = pct(pv.overlay.width);
+    img.style.height = pct(pv.overlay.height);
+    stage.appendChild(img);
+  }
+  pv.boxes.forEach((b, i) => {
+    const el = document.createElement('div');
+    el.className = 'pl-preview-box';
+    el.style.left = pct(b.left);
+    el.style.top = pct(b.top);
+    el.style.width = pct(b.width);
+    el.style.height = pct(b.height);
+    el.style.color = boxColor(i);
+    const num = document.createElement('span');
+    num.className = 'pl-preview-box-num';
+    num.textContent = String(i + 1);
+    el.appendChild(num);
+    stage.appendChild(el);
+  });
+  const children = [head, stage];
+  if (pv.boxes.length) {
+    const legend = document.createElement('div');
+    legend.className = 'pl-preview-legend';
+    pv.boxes.forEach((b, i) => {
+      const item = document.createElement('div');
+      item.className = 'pl-preview-legend-item';
+      const num = document.createElement('span');
+      num.className = 'pl-preview-legend-num';
+      num.style.background = boxColor(i);
+      num.textContent = String(i + 1);
+      const text = document.createElement('span');
+      text.className = 'pl-preview-legend-text';
+      if (b.label) {
+        const label = document.createElement('span');
+        label.className = 'pl-preview-legend-label';
+        label.textContent = String(b.label);
+        text.appendChild(label);
+        text.appendChild(document.createTextNode(' '));
+      }
+      text.appendChild(document.createTextNode(String(b.caption || '')));
+      item.appendChild(num);
+      item.appendChild(text);
+      legend.appendChild(item);
+    });
+    children.push(legend);
+  } else {
+    const empty = document.createElement('div');
+    empty.className = 'hint';
+    empty.textContent = '此 Layout 没有可显示的框。';
+    children.push(empty);
+  }
+  box.replaceChildren(...children);
+  box.classList.remove('hidden');
+}
+
+state.canvas = loadCanvasSettings();
+for (const kind of ['gen', 'reverse']) {
+  const isReverse = kind === 'reverse';
+  const prefix = isReverse ? 'reverseCanvas' : 'genCanvas';
+  const modeEl = $(prefix + 'Mode');
+  if (modeEl) modeEl.onchange = (e) => canvasEdit(kind, 'mode', e.target.value, false);
+  const wEl = $(prefix + 'Width');
+  if (wEl) {
+    wEl.oninput = (e) => canvasEdit(kind, 'width', e.target.value, true);
+  }
+  const hEl = $(prefix + 'Height');
+  if (hEl) {
+    hEl.oninput = (e) => canvasEdit(kind, 'height', e.target.value, true);
+  }
+  const lockEl = $(prefix + 'Lock');
+  if (lockEl) lockEl.onchange = (e) => canvasEdit(kind, 'locked', e.target.checked, false);
+  const swapEl = $(prefix + 'Swap');
+  if (swapEl) swapEl.onclick = () => canvasEdit(kind, 'swap', null, true);
+  const sugEl = $(prefix + 'Suggest');
+  if (sugEl) sugEl.onclick = () => canvasEdit(kind, 'align', null, true);
+  if (isReverse) {
+    const fitEl = $(prefix + 'Fit');
+    if (fitEl) fitEl.onchange = (e) => canvasEdit(kind, 'fit', e.target.value, false);
+  }
+}
+const copyFullEl = $('copyLayoutFull');
+if (copyFullEl) copyFullEl.onclick = () => { if (state.preview && state.preview.full) copy(state.preview.full); };
 
 // ── 功能框 ─────────────────────────────────────────────────────────────────
 function setCardExpanded(card, expanded) {
@@ -1269,6 +1745,11 @@ function readFile(file, target = 'reverse') {
   const metaKey = target === 'iterate' ? 'iterImageMeta' : 'imageMeta';
   const status = target === 'iterate' ? $('iterImageStatus') : $('imageStatus');
   const reader = new FileReader();
+  const selectOriginal = (original) => {
+    if (target === 'iterate') return;
+    state.imageId = (state.imageId || 0) + 1;
+    state.imageDataUrl = original; // Only the active upload owns the original, never the result or request.
+  };
   reader.onload = () => {
     const original = String(reader.result);
     const image = new Image();
@@ -1295,16 +1776,20 @@ function readFile(file, target = 'reverse') {
       state[nameKey] = file.name;
       state[metaKey] = { imageBytes: Math.floor(state[b64Key].length * 3 / 4), imageWidth: width, imageHeight: height,
         imageResized: width !== originalWidth || height !== originalHeight, originalWidth, originalHeight };
+      selectOriginal(original);
       $(previewId).replaceChildren(Object.assign(document.createElement('img'), { src: dataUrl }));
       $(dropId).classList.remove('on');
       const scaleNote = state[metaKey].imageResized ? `（已缩放 ${originalWidth}×${originalHeight} → ${width}×${height}）` : `（${width}×${height}）`;
       status.textContent = `${target === 'iterate' ? '本轮图片' : '反推图片'}：${file.name} ${scaleNote}（仅用于本次请求，不会保存到服务器）`;
+      if (typeof syncAllCanvas === 'function') syncAllCanvas();
     };
     image.onerror = () => {
       state[b64Key] = original.split(',')[1]; state[nameKey] = file.name; state[metaKey] = null;
+      selectOriginal(original);
       $(previewId).replaceChildren(Object.assign(document.createElement('img'), { src: original }));
       $(dropId).classList.remove('on');
       status.textContent = `${target === 'iterate' ? '本轮图片' : '反推图片'}：${file.name}（无法读取尺寸，未缩放）`;
+      if (typeof syncAllCanvas === 'function') syncAllCanvas();
     };
     image.src = original;
   };
@@ -1391,6 +1876,8 @@ function renderResult(r) {
 
   const notes = r.notes || [];
   $('outNotes').innerHTML = notes.map((n) => '<li>' + escapeHtml(n) + '</li>').join('');
+  if (typeof renderPreview === 'function') renderPreview(r);
+  if (typeof updateResultWarnings === 'function') updateResultWarnings();
 }
 
 // ── 动作 ───────────────────────────────────────────────────────────────────
@@ -1399,10 +1886,13 @@ async function run(kind) {
   busy(kind);
   try {
     let r;
+    let attach = null;
     const effort = $('reasoningEffort').value;
     const modelOptions = { model: $('model').value, ...(effort && effort !== 'auto' ? { reasoningEffort: effort } : {}) };
     const hardNote = $('hardNote').value;
-    const isMoss = state.families?.find(f => f.id === state.family)?.kind === 'NL+layout';
+    const submittedFamily = state.family;
+    const fam = state.families?.find(f => f.id === submittedFamily);
+    const isMoss = fam?.kind === 'NL+layout';
     if (kind === 'assemble') {
       r = await post('/nibbles/assemble', {
         brief: [$('brief').value, $('base').value].filter(Boolean).join('\n')
@@ -1410,13 +1900,22 @@ async function run(kind) {
     } else if (kind === 'convert') {
       r = await post('/nibbles/convert', { source: $('source').value, profile: $('naiProfile').value });
     } else if (kind === 'gen') {
-      r = await post('/compose', {
+      const bboxOn = isMoss && $('genBboxStyle').checked;
+      const payload = {
         mode: 'gen', family: state.family,
         brief: $('brief').value, base: $('base').value,
-        ...(isMoss && $('genBboxStyle').checked ? { bboxStyle: true } : {}),
+        ...(bboxOn ? { bboxStyle: true } : {}),
         composition: $('composition').value,
         ...modelOptions, hardNote, cabinetSelection: cabinetSelection(),
-      });
+      };
+      let sub = null;
+      if (bboxOn && typeof canvasSubmission === 'function') {
+        sub = canvasSubmission('gen', null);
+        if (sub && sub.error) throw new Error(sub.error);
+        if (sub && sub.canvas) payload.layoutCanvas = sub.canvas;
+      }
+      r = await post('/compose', payload);
+      if (bboxOn) attach = { key: sub ? sub.key : '' };
     } else if (kind === 'refine') {
       r = await post('/compose', {
         mode: 'refine', family: state.family,
@@ -1444,14 +1943,46 @@ async function run(kind) {
       const payload = { family: state.family, ...modelOptions,
         organize: $('organize').checked, hardNote,
         engine: $('engine').value, cabinetSelection: cabinetSelection() };
-      if (isMoss && $('bboxStyle').checked && payload.engine !== 'wd14') payload.bboxStyle = true;
+      const bboxOn = isMoss && $('bboxStyle').checked && payload.engine !== 'wd14';
+      if (bboxOn) payload.bboxStyle = true;
       if (state.imageB64) { payload.imageB64 = state.imageB64; payload.imageMeta = state.imageMeta; }
       else if ($('imgPath').value.trim()) payload.path = $('imgPath').value.trim();
       else throw new Error('请先选图或填 NAS 路径');
+      let sub = null;
+      if (bboxOn && typeof canvasSubmission === 'function') {
+        sub = canvasSubmission('reverse', state.imageB64 ? state.imageMeta : null);
+        if (sub && sub.error) throw new Error(sub.error);
+        if (sub && sub.canvas) payload.layoutCanvas = sub.canvas;
+      }
       $('revEngine').innerHTML = '<span class="spin"></span> 正在反推（'
         + (payload.engine === 'wd14' ? 'WD14' : 'VLM 优先') + '）…';
+      // Bind to the submitted image *before* the VLM call; a drop or paste can replace it while waiting.
+      attach = { imageId: state.imageId || 0 };
+      if (bboxOn && sub) {
+        attach.key = sub.key || '';
+        if (attach.imageId && payload.imageB64) {
+          const m = payload.imageMeta || {};
+          attach.layoutPreview = {
+            imageId: attach.imageId,
+            key: sub.key || '',
+            fit: sub.fit || 'contain',
+            sourceWidth: Number(m.originalWidth || m.imageWidth || 0) || 0,
+            sourceHeight: Number(m.originalHeight || m.imageHeight || 0) || 0,
+          };
+        }
+      }
       r = await post('/reverse', payload);
       renderEngineInfo(r);
+    }
+    if (r && typeof r === 'object' && (kind === 'gen' || kind === 'reverse')) {
+      r._uiMode = kind;
+      r._uiFamily = submittedFamily;
+      if (fam && fam.label) r._uiFamilyLabel = fam.label;
+      if (attach) {
+        if (attach.key !== undefined) r._uiLayoutKey = String(attach.key || '');
+        if (attach.layoutPreview) r.layoutPreview = attach.layoutPreview;
+        if (attach.imageId !== undefined) r._uiRevImageId = attach.imageId;
+      }
     }
     renderResult(r);
     setStatus('完成', 'ok');

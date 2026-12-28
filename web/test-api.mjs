@@ -803,6 +803,183 @@ test('MOSS reverse uses the same bbox Layout with VLM, image-based repairs and c
   } finally { await f.close() }
 })
 
+test('MOSS generation honors layoutCanvas targets and rejects invalid canvas payloads', async () => {
+  const f = await fixture()
+  try {
+    const compose = body => f.api('/api/compose', { family: 'moss', brief: 'A watercolor poster, canvas 864x1536.', verifyAnchors: false, ...body })
+    const reverse = body => f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64: png(864, 1536), ...body })
+    const lastUser = () => f.state.requests.at(-1).messages[1].content
+    const lastText = () => Array.isArray(lastUser()) ? lastUser().find((part) => part.type === 'text').text : lastUser()
+
+    // ① 显式 layoutCanvas 覆盖需求文本里的画布，系统不再列出推荐尺寸集合
+    const targetDraft = {
+      width: 1024, height: 1536, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A watercolor poster for a winter market.', canvas: 'single' },
+      items: [
+        { label: 'object', caption: 'Blue sky and a snowy square.', bbox: [0, 0, 1024, 1536] },
+        { label: 'text', caption: 'A short title.', text: '冬日集市', bbox: [32, 96, 992, 288] },
+      ],
+    }
+    f.state.replies.push({ positive: JSON.stringify(targetDraft) })
+    const gen = await compose({ bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 } })
+    assert.equal(gen.status, 200)
+    assert.equal(gen.body.bboxStyle, true)
+    assert.equal(gen.body.validation.valid, true)
+    assert.equal(gen.body.params.size, '1024x1536')
+    assert.equal(gen.body.layout.width, 1024)
+    assert.equal(gen.body.layout.height, 1536)
+    const layout = JSON.parse(gen.body.positive)
+    assert.equal(JSON.stringify(layout), gen.body.positive)
+    assert.equal(layout.bbox_coord_space, 'abs_centralized')
+    assert.equal(layout.bbox_format, 'yxyx')
+    assert.deepEqual(layout.items.map(it => it.bbox), [[-768, -512, 768, 512], [-672, -480, -480, 480]])
+    assert.equal(layout.items[1].text, '冬日集市')
+    assert.match(lastText(), /画布固定为 1024x1536/)
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /1344x768/)
+
+    // 无效类型 / 非 16 / 未知 fit / 不支持的 mode：400 且零模型调用
+    const calls = f.state.chatCalls
+    const badCanvas = [
+      'bad', null, [], {}, { width: 1024 }, { height: 1024 }, { width: 1024, height: 1536, fit: 'cover' },
+      { width: 1024, height: 1536, extra: 1 }, { width: 1025, height: 1536 }, { width: 0, height: 1536 },
+      { width: '1024', height: 1536 }, { width: 1024, height: 1536, fit: 'contain', x: 1 },
+    ]
+    for (const layoutCanvas of badCanvas) {
+      assert.equal((await compose({ bboxStyle: true, layoutCanvas })).status, 400, JSON.stringify(layoutCanvas))
+      assert.equal((await reverse({ bboxStyle: true, layoutCanvas })).status, 400, JSON.stringify(layoutCanvas))
+    }
+    for (const [path, body] of [
+      ['/api/compose', { family: 'moss', brief: 'A poster.', layoutCanvas: { width: 1024, height: 1536 } }],
+      ['/api/reverse', { family: 'moss', engine: 'vlm', imageB64: png(864, 1536), layoutCanvas: { width: 1024, height: 1536 } }],
+      ['/api/compose', { family: 'anima', bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 } }],
+      ['/api/compose', { family: 'moss', mode: 'refine', source: 'a cup', bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 } }],
+      ['/api/compose', { family: 'moss', mode: 'iterate', positive: good, feedback: 'more blue', bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 } }],
+      ['/api/reverse', { family: 'moss', engine: 'wd14', bboxStyle: true, imageB64: png(864, 1536), layoutCanvas: { width: 1024, height: 1536 } }],
+    ]) assert.equal((await f.api(path, body)).status, 400, path + ' ' + JSON.stringify(body))
+    assert.equal(f.state.chatCalls, calls)
+  } finally { await f.close() }
+})
+
+test('MOSS reverse maps layoutCanvas source coordinates to the target for contain, stretch and recompose', async () => {
+  const f = await fixture()
+  try {
+    const imageB64 = png(864, 1536)
+    const reverse = body => f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64, ...body })
+    const lastUser = () => f.state.requests.at(-1).messages[1].content
+    const lastText = () => Array.isArray(lastUser()) ? lastUser().find((part) => part.type === 'text').text : lastUser()
+    const drawDraft = (width, height, box = [0, 0, width, height]) => ({
+      width, height, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A winter market poster.' },
+      items: [{ label: 'object', caption: 'A snowy square.', bbox: box }],
+    })
+    const bboxOf = res => JSON.parse(res.body.positive).items[0].bbox
+
+    // ② 没有显式目标：优先使用 metadata 的有效原图尺寸，VLM 仍按识图画布作画
+    f.state.replies.push({ positive: drawDraft(864, 1536) })
+    const orig = await reverse({ bboxStyle: true, imageMeta: { originalWidth: 1728, originalHeight: 3072, imageResized: true } })
+    assert.equal(orig.status, 200)
+    assert.equal(orig.body.params.size, '1728x3072')
+    assert.equal(orig.body.layout.width, 1728)
+    assert.equal(orig.body.layout.height, 3072)
+    assert.match(lastText(), /画布固定为 864x1536/)
+    assert.deepEqual(bboxOf(orig), [-1536, -864, 1536, 864])
+
+    // ③ 显式目标 1536x1536 + contain：VLM 按识图画布 864x1536 出草稿，程序 contain 居中
+    const opts1536 = { bboxStyle: true, layoutCanvas: { width: 1536, height: 1536, fit: 'contain' } }
+    f.state.replies.push({ positive: drawDraft(864, 1536, [0, 0, 864, 1536]) })
+    const contain = await reverse(opts1536)
+    assert.equal(contain.status, 200)
+    assert.equal(contain.body.params.size, '1536x1536')
+    assert.equal(contain.body.layout.width, 1536)
+    assert.equal(contain.body.layout.height, 1536)
+    assert.deepEqual(JSON.parse(contain.body.positive).items[0].bbox, [-768, -432, 768, 432])
+    assert.match(lastText(), /画布固定为 864x1536/)
+
+    // fit 省略时默认 contain
+    f.state.replies.push({ positive: drawDraft(864, 1536) })
+    const defaultFit = await reverse({ bboxStyle: true, layoutCanvas: { width: 1536, height: 1536 } })
+    assert.equal(defaultFit.status, 200)
+    assert.deepEqual(JSON.parse(defaultFit.body.positive).items[0].bbox, [-768, -432, 768, 432])
+    assert.equal(defaultFit.body.params.size, '1536x1536')
+
+    // ④ stretch：同一草稿拉伸铺满目标
+    f.state.replies.push({ positive: drawDraft(864, 1536, [0, 0, 864, 1536]) })
+    const stretch = await reverse({ bboxStyle: true, layoutCanvas: { width: 1536, height: 1536, fit: 'stretch' } })
+    assert.equal(stretch.status, 200)
+    assert.deepEqual(JSON.parse(stretch.body.positive).items[0].bbox, [-768, -768, 768, 768])
+    assert.equal(stretch.body.params.size, '1536x1536')
+
+    // ⑤ recompose：VLM 直接按目标画布出图，不出现识图画布尺寸
+    f.state.replies.push({ positive: drawDraft(1536, 1536) })
+    const recompose = await reverse({ bboxStyle: true, layoutCanvas: { width: 1536, height: 1536, fit: 'recompose' } })
+    assert.equal(recompose.status, 200)
+    assert.match(lastText(), /画布固定为 1536x1536/)
+    assert.deepEqual(JSON.parse(recompose.body.positive).items[0].bbox, [-768, -768, 768, 768])
+
+  } finally { await f.close() }
+})
+
+test('MOSS reverse rescales same-aspect drafts and rejects mismatched or unsafe layouts', async () => {
+  const f = await fixture()
+  try {
+    const imageB64 = png(864, 1536)
+    const reverse = body => f.api('/api/reverse', { family: 'moss', engine: 'vlm', imageB64, ...body })
+    const lastText = () => {
+      const content = f.state.requests.at(-1).messages[1].content
+      return Array.isArray(content) ? content.find((part) => part.type === 'text').text : content
+    }
+    const drawDraft = (width, height, box = [0, 0, width, height]) => ({
+      width, height, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A winter market poster.' },
+      items: [{ label: 'object', caption: 'A snowy square.', bbox: box }],
+    })
+    const bboxOf = res => JSON.parse(res.body.positive).items[0].bbox
+    const opts1536 = { bboxStyle: true, layoutCanvas: { width: 1536, height: 1536, fit: 'recompose' } }
+
+    // 同宽高比、有明确宽高的有效草稿自动缩放
+    f.state.replies.push({ positive: drawDraft(768, 768, [0, 0, 768, 768]) })
+    const scaled = await reverse(opts1536)
+    assert.equal(scaled.status, 200)
+    assert.equal(scaled.body.params.size, '1536x1536')
+    assert.equal(scaled.body.layout.width, 1536)
+    assert.deepEqual(bboxOf(scaled), [-768, -768, 768, 768])
+
+    // 异比错框不能强修：重试后仍错 → 502
+    const wrongRatio = drawDraft(1024, 512, [0, 0, 1024, 512])
+    f.state.replies.push({ positive: wrongRatio }, { positive: wrongRatio })
+    assert.equal((await reverse(opts1536)).status, 502)
+
+    // 缺坐标系标记不能猜着强修；重试保持同样的 canvas 约束
+    const beforeRetry = f.state.chatCalls
+    f.state.replies.push({ positive: { ...drawDraft(1536, 1536), bbox_coord_space: undefined } }, { positive: drawDraft(1536, 1536) })
+    const retried = await reverse(opts1536)
+    assert.equal(retried.status, 200)
+    assert.equal(f.state.chatCalls, beforeRetry + 2)
+    assert.equal(retried.body.validation.retried, true)
+    assert.match(lastText(), /画布固定为 1536x1536/)
+    assert.deepEqual(bboxOf(retried), [-768, -768, 768, 768])
+
+    // 越界框重试仍越界 → 502
+    const outOfBounds = drawDraft(1536, 1536, [0, 0, 1700, 1536])
+    f.state.replies.push({ positive: outOfBounds }, { positive: outOfBounds })
+    assert.equal((await reverse(opts1536)).status, 502)
+
+    // 普通路径隔离：带 imageMeta 但未启用 bbox 不进入 canvas 逻辑
+    f.state.replies.push({ positive: 'A silver-haired librarian sits behind a wooden desk in a quiet library, turning the page of an open book. Warm window light falls across her cream dress and hands while tall walnut shelves recede softly in the background.' })
+    const plain = await reverse({ imageMeta: { originalWidth: 1728, originalHeight: 3072, imageResized: true } })
+    assert.equal(plain.status, 200)
+    assert.equal(plain.body.bboxStyle, false)
+    assert.equal(plain.body.layout, undefined)
+
+    // 未提供 canvas 参数时，文本中的显式画布尺寸仍生效
+    f.state.replies.push({ positive: JSON.stringify(bboxDraft) })
+    const legacy = await f.api('/api/compose', { family: 'moss', brief: 'A watercolor poster, canvas 864x1536.', verifyAnchors: false, bboxStyle: true })
+    assert.equal(legacy.status, 200)
+    assert.equal(legacy.body.params.size, '864x1536')
+    assert.match(lastText(), /画布固定为 864x1536/)
+  } finally { await f.close() }
+})
+
 test('art direction follows the selected mode across the default families', () => {
   for (const family of Object.values(rules.families)) {
     for (const mode of ['gen', 'refine']) {

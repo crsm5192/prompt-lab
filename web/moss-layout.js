@@ -49,20 +49,29 @@ export function parseLayoutSize(size) {
   return m ? { width: Number(m[1]), height: Number(m[2]) } : null
 }
 
-/** 草稿框 → 模型框：先取整边缘，再减去画布中心，换序为 yxyx。 */
-function centeredBox(box, width, height, location) {
+/** Validate on the source grid; only round once, on the final output grid. */
+function centeredBox(box, source, target, fit, location) {
+  const { width, height } = target
   require(Array.isArray(box) && box.length === 4, `${location} 必须是 [x1,y1,x2,y2]`)
   require(box.every(isNum), `${location} 必须是四个有限数字`)
-  const [x1, y1, x2, y2] = box.map(Number)
+  let [x1, y1, x2, y2] = box.map(Number)
   require(x1 < x2 && y1 < y2, `${location} 必须是正宽高`)
-  require(0 <= x1 && x1 < x2 && x2 <= width && 0 <= y1 && y1 < y2 && y2 <= height,
-    `${location} 超出 ${width}x${height} 画布`)
+  require(0 <= x1 && x2 <= source.width && 0 <= y1 && y2 <= source.height,
+    `${location} 超出 ${source.width}x${source.height} 画布`)
+  const sx = width / source.width, sy = height / source.height
+  const k = Math.min(sx, sy)
+  const dx = fit === 'stretch' ? sx : k, dy = fit === 'stretch' ? sy : k
+  const left = (width - source.width * dx) / 2, top = (height - source.height * dy) / 2
+  x1 = left + x1 * dx; x2 = left + x2 * dx
+  y1 = top + y1 * dy; y2 = top + y2 * dy
   // 与官方一致：小数边缘先「左/上向下取整、右/下向上取整」再平移
   const fy1 = Math.floor(Number((y1).toFixed(9))) - Math.floor(height / 2)
   const fx1 = Math.floor(Number((x1).toFixed(9))) - Math.floor(width / 2)
   const fy2 = Math.ceil(Number((y2).toFixed(9))) - Math.floor(height / 2)
   const fx2 = Math.ceil(Number((x2).toFixed(9))) - Math.floor(width / 2)
   require(fy1 < fy2 && fx1 < fx2, `${location} 在导出精度下过小`)
+  require(fx1 >= -width / 2 && fy1 >= -height / 2 && fx2 <= width / 2 && fy2 <= height / 2,
+    `${location} 超出目标画布`)
   return [fy1, fx1, fy2, fx2]
 }
 
@@ -73,6 +82,10 @@ function centeredBox(box, width, height, location) {
  *   ② Layout 草稿（abs/xyxy + width/height）→ 返回单行模型 JSON
  */
 export function compileLayoutDraft(draft) {
+  return compileDraft(draft, draft, 'contain')
+}
+
+function compileDraft(draft, target, fit) {
   require(draft && typeof draft === 'object' && !Array.isArray(draft), '草稿必须是 JSON 对象')
 
   // caption 草稿：无需编译
@@ -84,11 +97,10 @@ export function compileLayoutDraft(draft) {
 
   const rootFields = new Set(['width', 'height', 'bbox_coord_space', 'bbox_format', 'summary', 'items'])
   fields(draft, rootFields, ['width', 'height', 'bbox_coord_space', 'bbox_format', 'summary', 'items'], 'Layout 草稿')
-  const { width, height } = draft
-  checkSize(width, height)
+  checkSize(target.width, target.height)
   require(draft.bbox_coord_space === 'abs', '草稿 bbox_coord_space 必须是 abs')
   require(draft.bbox_format === 'xyxy', '草稿 bbox_format 必须是 xyxy')
-  return serializeLayout(draft, (box, path) => centeredBox(box, width, height, path))
+  return serializeLayout(draft, (box, path) => centeredBox(box, draft, target, fit, path))
 }
 
 /** 两种输入共用结构校验与序列化，只有草稿需要平移换轴。 */
@@ -157,19 +169,24 @@ export function looksLikeLayoutDraft(text) {
  *
  * @returns {{kind:string, positive:string, width?:number, height?:number}|null}
  */
-export function normalizeLayoutOutput(text, { bboxStyle = false, size, targetSize } = {}) {
+export function normalizeLayoutOutput(text, { bboxStyle = false, size, targetSize, draftSize, fit = 'contain' } = {}) {
   if (!looksLikeLayoutDraft(text)) return null
   const j = JSON.parse(text.trim())
   const target = parseLayoutSize(targetSize)
   const canvas = target || parseLayoutSize(size)
   if (bboxStyle && j.summary && typeof j.summary === 'object' && !('canvas' in j.summary)) j.summary.canvas = 'single'
-  if (target) {
-    require((j.width === undefined || j.width === target.width) && (j.height === undefined || j.height === target.height),
-      `Layout 画布必须为 ${targetSize}`)
-  }
+  const grid = parseLayoutSize(draftSize) || target
+  const changingGrid = target && (grid.width !== target.width || grid.height !== target.height)
+  const declared = parseLayoutSize(size)
 
   // 已是模型格式：标记须成对出现。可从参数获知尺寸，但绝不从局部框猜画布大小。
   if (j.bbox_format === 'yxyx' || j.bbox_coord_space === 'abs_centralized') {
+    // An already-centred prompt without its own grid cannot be remapped safely.
+    require(!changingGrid, '画布换算需要 abs / xyxy 像素草稿，不接受预先中心化的坐标')
+    if (target) {
+      require((j.width ?? declared?.width ?? target.width) === target.width
+        && (j.height ?? declared?.height ?? target.height) === target.height, `Layout 画布必须为 ${targetSize}`)
+    }
     fields(j, new Set(['width', 'height', 'bbox_coord_space', 'bbox_format', 'summary', 'items']),
       ['bbox_coord_space', 'bbox_format', 'summary', 'items'], 'Layout')
     require(j.bbox_format === 'yxyx' && j.bbox_coord_space === 'abs_centralized', '模型格式必须是 abs_centralized / yxyx')
@@ -188,7 +205,11 @@ export function normalizeLayoutOutput(text, { bboxStyle = false, size, targetSiz
     return { kind: 'model', positive, width, height }
   }
 
-  // 缺失的草稿尺寸可由已知画布或明确的 params.size 补齐。
+  // Legacy drafts may omit dimensions only when there is a single unambiguous grid.
+  if (target && (j.width === undefined || j.height === undefined)) {
+    require(!changingGrid && (!declared || (declared.width === target.width && declared.height === target.height)),
+      '画布换算需要明确的草稿 width 和 height')
+  }
   if (canvas) {
     j.width ??= canvas.width
     j.height ??= canvas.height
@@ -196,7 +217,15 @@ export function normalizeLayoutOutput(text, { bboxStyle = false, size, targetSiz
   if (!('width' in j) || !('height' in j)) {
     return { kind: 'draft-incomplete', positive: JSON.stringify(j) }
   }
-  const compiled = compileLayoutDraft(j)
+  if (target) {
+    require([j.width, j.height, grid.width, grid.height].every(n => Number.isSafeInteger(n) && n > 0), '草稿画布宽高必须为正整数')
+    require(BigInt(j.width) * BigInt(grid.height) === BigInt(j.height) * BigInt(grid.width),
+      `Layout 草稿画布比例与 ${grid.width}x${grid.height} 不符，请按指定画布重新标注`)
+  }
+  const out = target || j
+  const compiled = compileDraft(j, out, fit)
   if (!compiled.startsWith('{')) return { kind: 'caption', positive: compiled }
-  return { kind: 'compiled', positive: compiled, width: j.width, height: j.height }
+  const scaled = j.width !== out.width || j.height !== out.height
+  return { kind: 'compiled', positive: compiled, width: out.width, height: out.height,
+    ...(scaled ? { scaledFrom: `${j.width}x${j.height}` } : {}) }
 }

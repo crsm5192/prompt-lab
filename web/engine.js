@@ -607,6 +607,7 @@ export function styleFor(family, mode) {
 export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   const f = family || {}
   const bbox = opts.bboxStyle === true && f.kind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
+  const fixed = bbox && (opts.draftSize || opts.targetSize)
   const lines = [
     '你是一位视觉设计师与 AI 绘图提示词工程师，服务对象是本地 ComfyUI / 独立出图工作流。',
     `目标模型族：${asString(f.label)}（提示词范式：${KIND_TEXT[asString(f.kind)] || '标签流'}）`,
@@ -621,7 +622,9 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     '该模型族的硬性规则（必须严格遵守）：',
   ]
   for (const [i, r] of (Array.isArray(f.rules) ? f.rules : []).entries()) {
-    lines.push(`  ${i + 1}. ${asString(r)}`)
+    const rule = fixed && asString(r).startsWith('【尺寸约束】')
+      ? `【尺寸约束】草稿和 params.size 均使用 ${fixed}，按此像素网格标框。最终出图尺寸由工作台处理。` : asString(r)
+    lines.push(`  ${i + 1}. ${rule}`)
   }
 
   // 共享块（Anima 与 Krea2 同属 Qwen 系编码器，方法论共通）
@@ -638,7 +641,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   lines.push(`标签顺序：${asString(f.order)}`)
   const p = f.params || {}
   lines.push(`推荐参数：steps=${asString(p.steps)}; cfg=${asString(p.cfg)}`
-    + `${p.sampler ? `; sampler=${asString(p.sampler)}` : ''}; 尺寸=${asString(p.size)}`)
+    + `${p.sampler ? `; sampler=${asString(p.sampler)}` : ''}; 尺寸=${fixed || asString(p.size)}`)
 
   // 风格档
   const st = styleFor(f, mode)
@@ -721,6 +724,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     lines.push('   若需要分段，只用逗号或自然换行，不要引入任何控制标记。')
   }
   if (extraNote) lines.push(`另外务必遵守用户的额外要求：${extraNote}`)
+  if (fixed) lines.push(`本次草稿画布固定为 ${fixed}，优先于需求中的其他尺寸；画内文字和物件尺寸原样保留。`)
   lines.push('')
   lines.push('【再次强调输出方式】只输出一个 JSON 对象，不要解释文字，不要 markdown 代码块，'
     + '不要设计文档，不要 SVG/HTML/ASCII 示意图。格式：')

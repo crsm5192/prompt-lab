@@ -31,6 +31,14 @@ export function validateTask(payload, reverse = false) {
   }
   if (payload.composition !== undefined && !isCompositionMode(payload.composition)) throw inputError('未知构图偏好')
   if (payload.bboxStyle !== undefined && typeof payload.bboxStyle !== 'boolean') throw inputError('bboxStyle 必须是布尔值')
+  const canvas = payload.layoutCanvas
+  if (canvas !== undefined) {
+    if (payload.bboxStyle !== true || (!reverse && mode !== 'gen')) throw inputError('layoutCanvas 仅用于开启 bbox 的 MOSS 生成或反推')
+    if (!canvas || typeof canvas !== 'object' || Array.isArray(canvas)
+        || Object.keys(canvas).some(key => !['width', 'height', 'fit'].includes(key))) throw inputError('layoutCanvas 仅接受 width、height 和可选的 fit')
+    if (![canvas.width, canvas.height].every(n => Number.isSafeInteger(n) && n > 0 && n % 16 === 0)) throw inputError('画布宽高必须是 16 的正整数倍')
+    if (canvas.fit !== undefined && !['contain', 'stretch', 'recompose'].includes(canvas.fit)) throw inputError('未知画布适配方式')
+  }
   const required = mode === 'gen' ? ['brief'] : mode === 'refine' ? ['source']
     : mode === 'iterate' ? ['positive', 'feedback'] : []
   for (const key of required) {
@@ -108,7 +116,7 @@ export function repairInstruction(family, issues, opts = {}) {
     + (family.kind === 'Nibbles' ? '按要求使用中日英自然语言，保留指定画师、质量档、引用文字和 [文本::数值] 权重。每个 bbox 后紧跟局部描述及分号。' : '')
     + (family.kind === 'tag' ? 'positive 必须使用逗号分隔的英文短标签。' : '')
     + (family.kind === 'NL+layout'
-      ? (opts.bboxStyle ? bboxInstruction(opts.targetSize)
+      ? (opts.bboxStyle ? bboxInstruction(opts.draftSize || opts.targetSize)
         : plainReverseMoss ? '【MOSS 普通英文反推验收】本次未启用 bbox / Layout：positive 必须写 2–4 段完整英文画面描述（段间用空行分隔），严禁输出 JSON Layout、width/height/bbox_coord_space/items 或 [bbox:x1,y1,x2,y2] 区域段。'
           : layoutInstruction())
       : '')
@@ -116,10 +124,11 @@ export function repairInstruction(family, issues, opts = {}) {
     + '保留用户指定的主体、数量、动作、服装、环境、机位、文字和触发词，修正已指出的书写形态、重复或相互冲突的描述；精简不得截断或删除指定内容。不要新增设定。只返回约定 JSON 信封。'
 }
 
-export function compileResultLayout(result, family, { bboxStyle = false, targetSize } = {}) {
+export function compileResultLayout(result, family, opts = {}) {
   if (family.kind !== 'NL+layout') return result
+  const { bboxStyle = false, targetSize, draftSize, fit = 'contain', sourceWidth, sourceHeight, key } = opts
   const text = fieldText(result.positive)
-  const layout = normalizeLayoutOutput(text, { bboxStyle, targetSize, size: result.params?.size })
+  const layout = normalizeLayoutOutput(text, { bboxStyle, targetSize, draftSize, fit, size: result.params?.size })
   if (bboxStyle && !layout) throw new Error('MOSS bbox 必须输出包含 summary 和非空 items 的 Layout JSON')
   if (!layout && text.trim().startsWith('{')) throw Object.assign(new Error('MOSS 正文 JSON 缺少有效的 Layout 结构'), { status: 502 })
   if (layout?.kind === 'draft-incomplete') {
@@ -132,8 +141,13 @@ export function compileResultLayout(result, family, { bboxStyle = false, targetS
   if (layout?.width && layout.height) {
     result.params = { ...result.params, size: `${layout.width}x${layout.height}` }
     result.layout = { width: layout.width, height: layout.height }
+    if (bboxStyle && key) {
+      result.layoutKey = key
+      Object.assign(result.layout, { key, fit }, sourceWidth ? { sourceWidth, sourceHeight } : {})
+    }
   }
   if (layout?.kind === 'compiled') {
+    if (layout.scaledFrom) result.notes.push(`画布换算：${layout.scaledFrom} → ${result.params.size}（${fit === 'stretch' ? '拉伸' : '等比居中'}）`)
     result.notes.push(`已编译 Layout：abs/xyxy → abs_centralized/yxyx，尺寸 ${layout.width}×${layout.height}`)
   }
   return result

@@ -356,6 +356,11 @@ test('client manifest names providers, factory declares services and uses the co
   assert.match(client, /role: 'switch'/)
   assert.match(client, /genBboxStyle: false/)
   assert.match(client, /revBboxStyle: false/)
+  assert.match(client, /b64, dataUrl: kind === 'iterate' \? dataUrl : original/)
+  assert.match(client, /id: curRevId, dataUrl: curRevUrl, key: canvasInfoOf\('reverse'\)\?\.key/)
+  assert.match(client, /cApi\.preview\(r, !isZh, image\)/)
+  assert.match(client, /src: curRevUrl/)
+  assert.doesNotMatch(client, /applyEdit\('commit'/)
   assert.match(client, /delete draft\.bboxStyle/)
   assert.doesNotMatch(client, /\bd\.bboxStyle\b/)
   assert.doesNotMatch(client, /MOSS bbox 分区写法/)
@@ -789,6 +794,120 @@ test('MOSS generation and reverse share the same validated bbox Layout through D
   fail(await f.call('reverse', { family: 'moss', engine: 'wd14', imageB64: b64, bboxStyle: true }), 'bbox with forced wd14')
   fail(await f.call('reverse', { family: 'moss', engine: 'vlm', imageB64: b64, bboxStyle: 'yes' }), 'bbox non-boolean')
   assert.equal(f.mock.state.chatCalls, calls)
+})
+
+test('MOSS layoutCanvas maps target canvas coordinates through DSH RPC', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t)
+  await configureModels(f)
+  const canvasDraft = (width, height, box = [0, 0, width, height]) => ({
+    width, height, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+    summary: { caption: 'An illustrated library.', canvas: 'single' },
+    items: [{ label: 'object', caption: 'Vaulted ceilings and warm light.', bbox: box }],
+  })
+  const bboxOf = (result) => JSON.parse(result.positive).items[0].bbox
+
+  // 生成：显式 canvas 覆盖 brief 中的画布尺寸，直接按目标输出
+  f.mock.state.replies.push({ positive: canvasDraft(1024, 1536) })
+  const gen = ok(await f.call('compose', {
+    family: 'moss', mode: 'gen', brief: 'A library, canvas 864x1536.', verifyAnchors: false,
+    bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 },
+  }), 'moss layoutCanvas generation')
+  assert.equal(gen.bboxStyle, true)
+  assert.equal(gen.validation.valid, true)
+  assert.equal(gen.params.size, '1024x1536')
+  assert.equal(gen.layout.width, 1024)
+  assert.equal(gen.layout.height, 1536)
+  assert.deepEqual(bboxOf(gen), [-768, -512, 768, 512])
+  assert.match(f.mock.state.requests.at(-1).body.messages.at(-1).content, /画布固定为 1024x1536/)
+  assert.doesNotMatch(f.mock.state.requests.at(-1).body.messages[0].content, /1344x768/)
+
+  // 反推默认目标：metadata 原图尺寸 1728x3072，VLM 按识图 864x1536 作画后按同框比放大 2 倍
+  const b64 = pngB64(864, 1536)
+  f.mock.state.replies.push({ positive: canvasDraft(864, 1536) })
+  const orig = ok(await f.call('reverse', {
+    family: 'moss', engine: 'vlm', imageB64: b64, bboxStyle: true,
+    imageMeta: { originalWidth: 1728, originalHeight: 3072, imageResized: true },
+  }), 'moss reverse original size')
+  assert.equal(orig.params.size, '1728x3072')
+  assert.equal(orig.layout.width, 1728)
+  assert.equal(orig.layout.height, 3072)
+  assert.deepEqual(bboxOf(orig), [-1536, -864, 1536, 864])
+  assert.match(f.mock.state.requests.at(-1).body.messages.at(-1).content.find(p => p.type === 'text').text, /画布固定为 864x1536/)
+
+  // contain / stretch：同一份识图草稿按不同 fit 映射到 1536x1536
+  f.mock.state.replies.push({ positive: canvasDraft(864, 1536) })
+  const contain = ok(await f.call('reverse', {
+    family: 'moss', engine: 'vlm', imageB64: b64, bboxStyle: true,
+    layoutCanvas: { width: 1536, height: 1536, fit: 'contain' },
+  }), 'moss reverse contain')
+  assert.equal(contain.params.size, '1536x1536')
+  assert.deepEqual(bboxOf(contain), [-768, -432, 768, 432])
+
+  f.mock.state.replies.push({ positive: canvasDraft(864, 1536) })
+  const stretch = ok(await f.call('reverse', {
+    family: 'moss', engine: 'vlm', imageB64: b64, bboxStyle: true,
+    layoutCanvas: { width: 1536, height: 1536, fit: 'stretch' },
+  }), 'moss reverse stretch')
+  assert.equal(stretch.params.size, '1536x1536')
+  assert.deepEqual(bboxOf(stretch), [-768, -768, 768, 768])
+
+  // recompose：VLM 直接按目标画布作画；重试仍携带同样的 canvas 约束
+  f.mock.state.replies.push({ positive: { ...canvasDraft(1536, 1536), bbox_coord_space: undefined } }, { positive: canvasDraft(1536, 1536) })
+  const before = f.mock.state.chatCalls
+  const recompose = ok(await f.call('reverse', {
+    family: 'moss', engine: 'vlm', imageB64: b64, bboxStyle: true,
+    layoutCanvas: { width: 1536, height: 1536, fit: 'recompose' },
+  }), 'moss reverse recompose')
+  assert.equal(f.mock.state.chatCalls, before + 2)
+  assert.equal(recompose.validation.retried, true)
+  assert.equal(recompose.layout.width, 1536)
+  assert.deepEqual(bboxOf(recompose), [-768, -768, 768, 768])
+  assert.match(f.mock.state.requests.at(-1).body.messages.at(-1).content.find(p => p.type === 'text').text, /画布固定为 1536x1536/)
+
+  // 无效类型 / 非 16 / 未知 fit / 不支持的 mode：BAD_REQUEST 且零模型调用
+  const calls = f.mock.state.chatCalls
+  for (const payload of [
+    { family: 'moss', mode: 'gen', brief: 'A library.', bboxStyle: true, layoutCanvas: { width: 1025, height: 1536 } },
+    { family: 'moss', mode: 'gen', brief: 'A library.', bboxStyle: true, layoutCanvas: { width: 1024, height: 1536, fit: 'cover' } },
+    { family: 'moss', mode: 'gen', brief: 'A library.', bboxStyle: true, layoutCanvas: '1024x1536' },
+    { family: 'moss', mode: 'gen', brief: 'A library.', layoutCanvas: { width: 1024, height: 1536 } },
+    { family: 'moss', mode: 'refine', source: 'a cup', bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 } },
+    { family: 'anima', mode: 'gen', brief: 'A library.', bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 } },
+  ]) {
+    const error = fail(await f.call('compose', payload), 'rejected canvas payload')
+    assert.equal(error.details.status, 400)
+  }
+  const wd = fail(await f.call('reverse', {
+    family: 'moss', engine: 'wd14', imageB64: b64, bboxStyle: true,
+    layoutCanvas: { width: 1024, height: 1536 },
+  }), 'wd14 with canvas')
+  assert.equal(wd.details.status, 400)
+  assert.equal(f.mock.state.chatCalls, calls)
+})
+
+test('prompt_lab_compose exposes bboxStyle and layoutCanvas and generates a canvas Layout', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t)
+  await configureModels(f)
+  const tool = f.tools.find((item) => item.name === 'prompt_lab_compose')
+  assert.ok(tool, '应注册 prompt_lab_compose 工具')
+  assert.ok(tool.parameters.properties.bboxStyle, '工具 schema 应声明 bboxStyle')
+  assert.ok(tool.parameters.properties.layoutCanvas, '工具 schema 应声明 layoutCanvas')
+
+  f.mock.state.replies.push({ positive: {
+    width: 1024, height: 1536, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+    summary: { caption: 'A watercolor poster for a winter market.', canvas: 'single' },
+    items: [{ label: 'text', caption: 'A short title.', text: '冬日集市', bbox: [32, 96, 992, 288] }],
+  } })
+  const value = await tool.execute({
+    mode: 'gen', family: 'moss', brief: 'A watercolor poster, canvas 864x1536.',
+    bboxStyle: true, layoutCanvas: { width: 1024, height: 1536 },
+  }, { signal: new AbortController().signal })
+  assert.equal(value.params.size, '1024x1536')
+  assert.equal(value.layout.width, 1024)
+  assert.equal(value.layout.height, 1536)
+  const layout = JSON.parse(value.positive)
+  assert.equal(layout.items[0].text, '冬日集市')
+  assert.deepEqual(layout.items[0].bbox, [-672, -480, -480, 480])
 })
 
 test('reverse falls back to WD14 on VLM refusal, can force WD14, and fails without fallback', { timeout: 20000 }, async (t) => {

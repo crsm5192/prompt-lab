@@ -103,7 +103,34 @@ const PROMPT_LAB_CSS = `
 @media (max-width: 960px) {
   .pl-root { padding: 12px 12px 28px; }
   .pl-layout { grid-template-columns: 1fr; }
+  /* On a narrow viewport, keep editable controls and the run button before output. */
+  .pl-layout > .pl-stack:last-child > .pl-card:first-child { order: 2; }
+  .pl-layout > .pl-stack:last-child > .pl-card:last-child { order: 1; }
 }
+.pl-canvas-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-bg-overlay); }
+.pl-canvas-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pl-canvas-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.pl-canvas-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.pl-canvas-chip-ok { color: var(--dsw-alias-state-success-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent); }
+.pl-canvas-chip-bad { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent); }
+.pl-canvas-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
+.pl-canvas-meta strong { color: var(--dsw-alias-label-primary); }
+.pl-canvas-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.pl-canvas-axis { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+.pl-canvas-axis input[type="text"] { width: 88px; }
+.pl-canvas-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pl-canvas-block button.pl-suggest { border-style: dashed; color: var(--dsw-alias-brand-primary); text-align: left; white-space: normal; }
+.pl-preview { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.pl-preview-stage { position: relative; width: 100%; max-width: 360px; margin: 0 auto; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; overflow: hidden; background: var(--dsw-alias-bg-overlay); }
+.pl-preview-stage .pl-preview-bg { position: absolute; display: block; max-width: none; border: 0; border-radius: 0; object-fit: fill; opacity: 0.5; pointer-events: none; user-select: none; }
+.pl-preview-box { position: absolute; border: 2px solid currentColor; background: color-mix(in srgb, currentColor 12%, transparent); border-radius: 4px; pointer-events: none; min-width: 2px; min-height: 2px; }
+.pl-preview-box-num { position: absolute; top: 0; left: 0; padding: 0 4px; font-size: 11px; line-height: 16px; font-weight: 700; background: currentColor; color: var(--dsw-alias-label-on-color); border-radius: 0 0 4px 0; }
+.pl-preview-legend { display: flex; flex-direction: column; gap: 4px; min-width: 0; width: 100%; }
+.pl-preview-legend-item { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--dsw-alias-label-primary); }
+.pl-preview-legend-num { flex: none; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; color: var(--dsw-alias-label-on-color); }
+.pl-preview-legend-text { min-width: 0; word-break: break-word; }
+.pl-preview-legend-label { color: var(--dsw-alias-label-secondary); margin-right: 4px; }
+.pl-preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 `
 
 const PROMPT_LAB_MEMORY = new Map()
@@ -159,6 +186,8 @@ function promptLabDefaultDraft() {
     organize: true,
     genBboxStyle: false,
     revBboxStyle: false,
+    genCanvas: null,
+    revCanvas: null,
     note: '',
     imgPath: '',
     imageAssist: false,
@@ -484,7 +513,7 @@ function PromptLabApp({ ctx, sessionId }) {
     config: config || {}, vlm, items, setItems, cabinetLoading, cabinetError,
     setCabinetError, go, draft, patch, result,
     showResult: setResult, copy, cancel, thumb, online, refresh,
-    imageStore: imageStoreRef.current,
+    imageStore: imageStoreRef.current, isZh,
   }
 
   const reloadConfig = () => {

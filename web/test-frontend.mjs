@@ -387,6 +387,8 @@ test('selected images are scaled to a 1536px long edge and report their telemetr
   assert.deepEqual({ ...large.imageMeta }, { imageBytes: Math.floor('SCALED'.length * 3 / 4), imageWidth: 1536, imageHeight: 768, imageResized: true,
     originalWidth: 4000, originalHeight: 2000 })
   assert.equal(large.imageB64, 'SCALED')
+  assert.equal(large.imageDataUrl, original)
+  assert.ok(large.imageId)
   assert.equal(large.imageName, 'scene.jpg')
   assert.equal($('preview').firstElementChild.getAttribute('src'), scaled)
   assert.match($('imageStatus').textContent, /已缩放 4000×2000 → 1536×768/)
@@ -685,4 +687,150 @@ test('the result preserves compact Layout JSON and marks the coordinate system r
   assert.equal($('outPos').value, positive)
   assert.match($('outLen').textContent, /Layout JSON.*yxyx/)
   assert.doesNotMatch($('outLen').textContent, /token/)
+})
+
+test('Web MOSS canvas controls validate custom dimensions and submit independent reverse fit settings', () => {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  for (const select of document.querySelectorAll('select')) {
+    Object.defineProperty(select, 'value', {
+      configurable: true,
+      get() { return this.querySelector('option[selected]')?.value ?? this.querySelector('option')?.value ?? '' },
+      set(value) {
+        for (const option of this.querySelectorAll('option')) {
+          if (option.value === value) option.setAttribute('selected', '')
+          else option.removeAttribute('selected')
+        }
+      },
+    })
+  }
+  const stored = new Map()
+  const state = {
+    family: 'moss', families: [{ id: 'moss', kind: 'NL+layout' }], result: null,
+    imageMeta: { originalWidth: 1728, originalHeight: 3072, imageWidth: 864, imageHeight: 1536, imageResized: true },
+    imageDataUrl: 'data:image/png;base64,current',
+  }
+  const context = vm.createContext({
+    document, $, state,
+    localStorage: { getItem: key => stored.get(key) || null, setItem: (key, value) => stored.set(key, value) },
+  })
+  const shared = readFileSync(new URL('./public/layout-canvas.js', import.meta.url), 'utf8')
+  const canvasUi = segment('const CANVAS_STORAGE_KEYS', '// ── 功能框')
+  vm.runInContext(shared + '\n' + canvasUi, context)
+
+  $('genBboxStyle').checked = true
+  vm.runInContext('syncCanvas("gen")', context)
+  $('genCanvasMode').value = 'custom'
+  $('genCanvasMode').onchange({ target: $('genCanvasMode') })
+  assert.equal($('genCanvasWidth').value, '1024')
+  $('genCanvasWidth').value = '1000'
+  $('genCanvasWidth').oninput({ target: $('genCanvasWidth') })
+  assert.match($('genCanvasError').textContent, /宽度须为 16 的正整数倍/)
+  assert.ok(!$('genCanvasSuggest').classList.contains('hidden'))
+  $('genCanvasWidth').dispatchEvent(new document.defaultView.Event('blur'))
+  assert.equal($('genCanvasWidth').value, '1000')
+  assert.equal(vm.runInContext('canvasSubmission("gen", null).canvas', context), null)
+  assert.match($('genCanvasSuggest').textContent, /点击应用，不会自动修改/)
+  $('genCanvasSuggest').onclick()
+  assert.equal($('genCanvasWidth').value, '1008')
+  assert.equal($('genCanvasError').textContent, '')
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('canvasSubmission("gen", null).canvas', context))),
+    { width: 1008, height: 1536, fit: 'contain' })
+
+  $('bboxStyle').checked = true
+  vm.runInContext('syncCanvas("reverse")', context)
+  assert.equal($('reverseCanvasWidth').value, '1728')
+  assert.equal($('reverseCanvasHeight').value, '3072')
+  const followed = vm.runInContext('canvasSubmission("reverse", state.imageMeta).canvas', context)
+  assert.deepEqual(JSON.parse(JSON.stringify(followed)), { width: 1728, height: 3072, fit: 'contain' })
+  $('reverseCanvasMode').value = 'custom'
+  $('reverseCanvasMode').onchange({ target: $('reverseCanvasMode') })
+  $('reverseCanvasWidth').value = '1024'
+  $('reverseCanvasWidth').oninput({ target: $('reverseCanvasWidth') })
+  assert.equal($('reverseCanvasHeight').value, '1824')
+  assert.ok(!$('reverseCanvasFitRow').classList.contains('hidden'))
+  $('reverseCanvasFit').value = 'stretch'
+  $('reverseCanvasFit').onchange({ target: $('reverseCanvasFit') })
+  const custom = vm.runInContext('canvasSubmission("reverse", state.imageMeta).canvas', context)
+  assert.deepEqual(JSON.parse(JSON.stringify(custom)), { width: 1024, height: 1824, fit: 'stretch' })
+  assert.ok(stored.has('plCanvas.gen'))
+  assert.ok(stored.has('plCanvas.reverse'))
+})
+
+function canvasPage() {
+  const { document } = parseHTML(source)
+  const $ = id => document.getElementById(id)
+  for (const el of document.querySelectorAll('select')) {
+    Object.defineProperty(el, 'value', { value: el.value || '', writable: true, configurable: true })
+  }
+  $('bboxStyle').checked = true
+  const state = { result: null, family: 'moss', families: [{ id: 'moss', kind: 'NL+layout' }],
+    imageDataUrl: 'data:image/png;base64,current', imageB64: 'scaled', imageId: 1,
+    imageMeta: { originalWidth: 2048, originalHeight: 3072, imageWidth: 1024, imageHeight: 1536, imageResized: true } }
+  const copied = []
+  const context = vm.createContext({ document, $, state, copy: value => copied.push(value) })
+  const shared = readFileSync(new URL('./public/layout-canvas.js', import.meta.url), 'utf8')
+  const canvasUi = segment('const CANVAS_STORAGE_KEYS', '// ── 功能框')
+  vm.runInContext(shared + '\n' + canvasUi, context)
+  vm.runInContext('canvasEdit("reverse", "preset", [1024,1024], true)', context)
+  const data = { summary: { caption: 'A centered subject.' }, items: [{ label: 'subject', caption: 'center', bbox: [-256, -256, 256, 256] }],
+    bbox_coord_space: 'abs_centralized', bbox_format: 'yxyx' }
+  const result = {
+    positive: JSON.stringify(data), bboxStyle: true,
+    layout: { width: 1024, height: 1024, fit: 'contain', sourceWidth: 1024, sourceHeight: 1536, key: '1024x1024:contain' },
+    layoutKey: '1024x1024:contain',
+  }
+  Object.assign(context, { cabinetSelection: () => [], busy() {}, renderEngineInfo() {}, setStatus() {}, escapeHtml: s => s,
+    renderResult(r) { state.result = r; context.renderPreview(r); context.updateResultWarnings() },
+    post: async () => result })
+  vm.runInContext(segment('async function run(', "$('runGen').onclick"), context)
+  return { $, state, context, copied, data, result }
+}
+
+test('Web MOSS preview exports complete JSON and invalidates the original overlay on fit, size or image changes', async () => {
+  const { $, state, context, copied, data } = canvasPage()
+  await context.run('reverse')
+  const overlay = () => $('plPreview').querySelector('.pl-preview-bg')
+  assert.equal(overlay().getAttribute('src'), state.imageDataUrl)
+  assert.equal(state.result.layoutPreview.sourceWidth, 2048)
+  assert.doesNotMatch(JSON.stringify([state.result, state.preview]), /base64|scaled/)
+  assert.ok(!$('copyLayoutFull').classList.contains('hidden'))
+  $('copyLayoutFull').onclick()
+  assert.equal(copied.length, 1)
+  const full = JSON.parse(copied[0])
+  assert.equal(full.width, 1024)
+  assert.equal(full.height, 1024)
+  assert.equal(full.summary.caption, data.summary.caption)
+
+  $('reverseCanvasFit').onchange({ target: { value: 'recompose' } })
+  assert.equal(overlay(), null)
+  assert.match($('canvasPrevious').textContent, /画布设置已更改/)
+  $('reverseCanvasFit').onchange({ target: { value: 'contain' } })
+  assert.ok(overlay())
+  $('reverseCanvasWidth').oninput({ target: { value: '1536' } })
+  assert.equal(overlay(), null)
+  $('reverseCanvasWidth').oninput({ target: { value: '1024' } })
+  assert.ok(overlay())
+  state.imageId++
+  state.imageDataUrl = 'data:image/png;base64,replaced'
+  context.syncAllCanvas()
+  assert.equal(overlay(), null)
+  assert.equal($('plPreview').querySelectorAll('.pl-preview-box').length, 1)
+})
+
+test('Web reverse binds image A before awaiting the response even if B has the same resolution', async () => {
+  const { $, state, context, result } = canvasPage()
+  let finish, submitted
+  context.post = (path, payload) => new Promise(resolve => { submitted = payload; finish = resolve })
+  const pending = context.run('reverse')
+  assert.equal(submitted.imageB64, 'scaled')
+  assert.doesNotMatch(JSON.stringify(submitted), /base64,current/)
+  state.imageId++
+  state.imageDataUrl = 'data:image/png;base64,replaced'
+  state.imageB64 = 'new-image'
+  finish(result)
+  await pending
+  assert.equal(state.result.layoutPreview.imageId, 1)
+  assert.equal($('plPreview').querySelector('.pl-preview-bg'), null)
+  assert.match($('canvasPrevious').textContent, /反推图片已更换/)
 })

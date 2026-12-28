@@ -6,9 +6,10 @@
  * 纯 JS（无 JSX / import / export），构建时与其他 ui 源文件拼入同一闭包；顶层只定义 function Composer({ ui })。
  */
 function Composer({ ui }) {
-  const { h, React, t, api, run, busy, notice, config, vlm, items, cabinetLoading, cabinetError, tab, go, draft, patch, result, showResult, copy, imageStore } = ui
+  const { h, React, t, api, run, busy, notice, config, vlm, items, cabinetLoading, cabinetError, tab, go, draft, patch, result, showResult, copy, imageStore, isZh: isZhProp } = ui
   const { useState, useEffect, useRef } = React
   const isBusy = typeof busy === 'function' ? false : Boolean(busy)
+  const isZh = typeof isZhProp === 'boolean' ? isZhProp : (t('中文', 'English') === '中文')
 
   const readStoredImage = (kind) => {
     try { return imageStore && typeof imageStore.get === 'function' ? imageStore.get(kind) : null } catch (e) { return null }
@@ -28,6 +29,11 @@ function Composer({ ui }) {
   const [openCam, setOpenCam] = useState(false)
   const [openAdv, setOpenAdv] = useState(false)
   const camSeq = useRef(0)
+  const imageSeq = useRef(0)
+  const nextImageId = () => {
+    imageSeq.current += 1
+    return 'img-' + Date.now().toString(36) + '-' + imageSeq.current + '-' + Math.random().toString(36).slice(2, 8)
+  }
 
   const say = (msg, kind) => { if (typeof notice === 'function') notice(msg, kind) }
   const setDraft = (fields) => { if (typeof patch === 'function') patch(fields) }
@@ -98,6 +104,35 @@ function Composer({ ui }) {
   const composition = d.composition || 'auto'
   const hardNote = d.hardNote || ''
   const wd14Ready = !!(cfg.services && cfg.services.wd14 && cfg.services.wd14.enabled)
+
+  // ── MOSS Layout 画布：生成 / 反推独立记忆，逻辑全部委托共享 PLCanvas ────────
+  const canvasApi = () => (typeof PLCanvas !== 'undefined' && PLCanvas && typeof PLCanvas.info === 'function' ? PLCanvas : null)
+  const canvasDraftKey = (kind) => (kind === 'reverse' ? 'revCanvas' : 'genCanvas')
+  const canvasMetaOf = (kind) => (kind === 'reverse' && revImg && revImg.meta ? revImg.meta : null)
+  const canvasSettingsOf = (kind) => {
+    const c = canvasApi()
+    if (!c) return null
+    return c.defaults(kind, d[canvasDraftKey(kind)] || null)
+  }
+  const canvasInfoOf = (kind, meta) => {
+    const c = canvasApi()
+    const settings = canvasSettingsOf(kind)
+    if (!c || !settings) return null
+    return c.info(settings, meta === undefined ? canvasMetaOf(kind) : meta, !isZh)
+  }
+  const canvasSubmission = (kind, meta) => {
+    const c = canvasApi()
+    if (!c) return null
+    const resolvedMeta = meta === undefined ? canvasMetaOf(kind) : meta
+    const settings = c.defaults(kind, d[canvasDraftKey(kind)] || null)
+    const info = c.info(settings, resolvedMeta, !isZh)
+    return {
+      canvas: info.canvas || null,
+      key: info.key ? String(info.key) : '',
+      fit: info.canvas && info.canvas.fit ? String(info.canvas.fit) : 'contain',
+      error: info.error ? String(info.error) : '',
+    }
+  }
 
   const rawModels = Array.isArray(cfg.models) ? cfg.models : []
   const models = rawModels
@@ -248,7 +283,8 @@ function Composer({ ui }) {
           originalWidth,
           originalHeight,
         }
-        const img = { b64, dataUrl, name: file.name || 'image', meta }
+        // Only b64 goes to the VLM. Keep the original for reverse overlays in session memory.
+        const img = { id: nextImageId(), b64, dataUrl: kind === 'iterate' ? dataUrl : original, name: file.name || 'image', meta }
         if (kind === 'iterate') setIterImg(img)
         else setRevImg(img)
       }
@@ -259,7 +295,7 @@ function Composer({ ui }) {
           say(t('图片过大，请压缩至约 9 MB 以内后重试', 'Image too large; compress it to about 9 MB and retry'), 'warn')
           return
         }
-        const img = { b64, dataUrl: original, name: file.name || 'image', meta: null }
+        const img = { id: nextImageId(), b64, dataUrl: original, name: file.name || 'image', meta: null }
         if (kind === 'iterate') setIterImg(img)
         else setRevImg(img)
       }
@@ -389,10 +425,10 @@ function Composer({ ui }) {
     }
   }, label)
 
-  const finishResult = (r, doneMsg, metaMode) => {
+  const finishResult = (r, doneMsg, metaMode, attach) => {
     if (!r || typeof r !== 'object') throw new Error(t('服务返回为空', 'Empty response'))
     if (typeof showResult === 'function') {
-      showResult(Object.assign({}, r, {
+      const extra = {
         _uiMode: metaMode || activeTab,
         _uiTab: activeTab,
         _uiFamily: family,
@@ -400,24 +436,38 @@ function Composer({ ui }) {
         _stale: false,
         _staleNoteZh: '',
         _staleNoteEn: '',
-      }))
+      }
+      // 仅内存附带本次提交的画布 key / 图片引用（供过期提醒与预览叠加），不写入任何持久化存储。
+      if (attach && attach.key !== undefined) extra._uiLayoutKey = String(attach.key || '')
+      if (attach && attach.layoutPreview) extra.layoutPreview = attach.layoutPreview
+      if (attach && attach.imageId !== undefined) extra._uiRevImageId = String(attach.imageId || '')
+      showResult(Object.assign({}, r, extra))
     }
     say(doneMsg)
   }
 
   const doGen = () => runComposeTask('gen', async (signal) => {
     if (!String(d.idea || '').trim()) throw new Error(t('请填写需求描述', 'Enter a description'))
-    const r = await api('compose', Object.assign({
+    const bboxOn = isMoss && d.genBboxStyle === true
+    const payload = Object.assign({
       mode: 'gen',
       family,
       brief: d.idea || '',
       base: d.base || '',
-      ...(isMoss && d.genBboxStyle === true ? { bboxStyle: true } : {}),
+      ...(bboxOn ? { bboxStyle: true } : {}),
       composition,
       hardNote,
       cabinetSelection: cabinetSelection(),
-    }, modelOptions()), signal)
-    finishResult(r, t('生成完成', 'Generation completed'), 'gen')
+    }, modelOptions())
+    let attach = null
+    if (bboxOn) {
+      const sub = canvasSubmission('gen', null)
+      if (sub && sub.error) throw new Error(sub.error)
+      if (sub && sub.canvas) payload.layoutCanvas = sub.canvas
+      attach = { key: sub ? sub.key : '' }
+    }
+    const r = await api('compose', payload, signal)
+    finishResult(r, t('生成完成', 'Generation completed'), 'gen', attach)
   }, t('正在生成提示词…', 'Generating prompt…'))
 
   const doRefine = () => runComposeTask('refine', async (signal) => {
@@ -468,7 +518,8 @@ function Composer({ ui }) {
     }, modelOptions())
     const note = String(d.note || '').trim()
     if (note) payload.note = note
-    if (isMoss && d.revBboxStyle === true && engine !== 'wd14') payload.bboxStyle = true
+    const bboxOn = isMoss && d.revBboxStyle === true && engine !== 'wd14'
+    if (bboxOn) payload.bboxStyle = true
     if (uploaded) {
       // 图片优先本机上传：即使同时填了路径也只发上传图，避免 path 与 imageB64 同传被拒。
       payload.imageB64 = uploaded.b64
@@ -487,8 +538,25 @@ function Composer({ ui }) {
     } else {
       throw new Error(t('请先上传本机图片；若使用「强制 WD14」，也可填写 /images/ 路径', 'Upload a local image first; with forced WD14 you may also enter an /images/ path'))
     }
+    const attach = { imageId: uploaded ? (uploaded.id || '') : '' }
+    if (bboxOn) {
+      const sub = canvasSubmission('reverse', uploaded ? uploaded.meta : null)
+      if (sub && sub.error) throw new Error(sub.error)
+      if (sub && sub.canvas) payload.layoutCanvas = sub.canvas
+      attach.key = sub ? sub.key : ''
+      if (uploaded) {
+        const m = uploaded.meta || {}
+        attach.layoutPreview = {
+          imageId: uploaded.id || '',
+          key: sub ? sub.key : '',
+          fit: sub && sub.canvas ? String(sub.canvas.fit || 'contain') : 'contain',
+          sourceWidth: Number(m.originalWidth || m.imageWidth || 0) || 0,
+          sourceHeight: Number(m.originalHeight || m.imageHeight || 0) || 0,
+        }
+      }
+    }
     const r = await api('reverse', payload, signal)
-    finishResult(r, t('反推完成', 'Reverse completed'), 'reverse')
+    finishResult(r, t('反推完成', 'Reverse completed'), 'reverse', attach)
   }, t('正在反推图片…', 'Reversing image…'))
 
   const doAssemble = () => runComposeTask('assemble', async (signal) => {
@@ -790,8 +858,22 @@ function Composer({ ui }) {
       ? r.notes.filter((n) => n !== null && n !== undefined && String(n).trim())
       : []
     const isBbox = !!(r && r.bboxStyle === true)
+    const cApi = canvasApi()
+    const curRevId = revImg && revImg.id ? String(revImg.id) : ''
+    const curRevUrl = revImg && revImg.dataUrl ? String(revImg.dataUrl) : ''
+    let pv = null
+    if (r && cApi && typeof cApi.preview === 'function') {
+      const image = r.layoutPreview && isMoss && d.revBboxStyle === true && d.engine !== 'wd14'
+        ? { id: curRevId, dataUrl: curRevUrl, key: canvasInfoOf('reverse')?.key } : null
+      try { pv = cApi.preview(r, !isZh, image) } catch (e) { pv = null }
+    }
 
     const body = []
+    if (isBbox && !pv) {
+      body.push(h('div', { key: 'preview-unavailable', className: 'pl-muted', role: 'status' },
+        t('布局文本仍可复制；预览仅在 Layout 结构和边界校验通过时显示。',
+          'The Layout text is still available; preview appears only when structure and bounds validate.')))
+    }
     if (!r) {
       body.push(h('div', { key: 'empty', className: 'pl-muted' }, t('填好下方输入或选择图片后运行，结果会显示在这里。', 'Fill in the input below or choose an image, then run the task to see the result here.')))
     } else {
@@ -810,6 +892,15 @@ function Composer({ ui }) {
       const tabChanged = !!(resTab && resTab !== activeTab)
       const famChanged = !!(resFamily && resFamily !== family)
       const selectedBbox = activeTab === 'gen' ? d.genBboxStyle === true : d.revBboxStyle === true && d.engine !== 'wd14'
+      const resKey = r._uiLayoutKey !== undefined && r._uiLayoutKey !== null
+        ? String(r._uiLayoutKey)
+        : (r.layoutPreview && r.layoutPreview.key
+          ? String(r.layoutPreview.key)
+          : (r.layoutKey !== undefined && r.layoutKey !== null ? String(r.layoutKey) : ''))
+      const curInfo = isMoss && (resMode === 'gen' || resMode === 'reverse') ? canvasInfoOf(resMode) : null
+      const curKey = curInfo && curInfo.key !== undefined && curInfo.key !== null ? String(curInfo.key) : ''
+      const layoutChanged = !!(isMoss && (resMode === 'gen' || resMode === 'reverse') && resKey && curKey && resKey !== curKey)
+      const revImageChanged = !!(resMode === 'reverse' && r._uiRevImageId !== undefined && String(r._uiRevImageId || '') !== curRevId)
       if (r._stale) {
         body.push(h('div', { key: 'stale-run', className: 'pl-warn', role: 'status' },
           t(r._staleNoteZh || '下方仍为上一轮结果。', r._staleNoteEn || 'The output below is still from the previous run.')))
@@ -818,9 +909,18 @@ function Composer({ ui }) {
           t('注意：已切换模式或模型族，下方仍是上一轮结果（', 'Note: mode or family changed; the output below is from the previous run (')
           + [resModePair ? t(resModePair[0], resModePair[1]) : '', resFamLabel].filter(Boolean).join(' · ')
           + t('），重新运行后更新。', '). Run again to update.')))
+      } else if (revImageChanged) {
+        body.push(h('div', { key: 'stale-image', className: 'pl-warn', role: 'status' },
+          t('反推图片已更换，下方仍是上一张图的结果，重新运行后更新。', 'The reverse image changed; the output below still belongs to the previous image. Run again to update.')))
+      } else if (activeTab === 'reverse' && d.engine === 'wd14' && isBbox) {
+        body.push(h('div', { key: 'stale-wd14', className: 'pl-warn', role: 'status' },
+          t('反推引擎已切换到 WD14，下方仍是上次的 bbox 结果，重新运行后更新。', 'The reverse engine is now WD14; the output below is still the previous bbox result. Run again to update.')))
       } else if (isMoss && ['gen', 'reverse'].includes(resMode) && selectedBbox !== isBbox) {
         body.push(h('div', { key: 'stale-bbox', className: 'pl-warn', role: 'status' },
           t('bbox 开关已更改。下方仍是上次结果，重新运行后更新。', 'The bbox switch changed. Run again to update the previous result below.')))
+      } else if (layoutChanged) {
+        body.push(h('div', { key: 'stale-canvas', className: 'pl-warn', role: 'status' },
+          t('画布设置已更改，下方仍是上次画布的结果，重新运行后更新。', 'Canvas settings changed; the output below still uses the previous canvas. Run again to update.')))
       }
       // 引擎信息（反推）
       if (r.engine === 'vlm') {
@@ -892,6 +992,55 @@ function Composer({ ui }) {
 
       // 复制 / 传递
       const copyPos = () => { if (pos && typeof copy === 'function') copy(pos) }
+      const copyFull = () => { if (pv && pv.full && typeof copy === 'function') copy(pv.full) }
+      // 结果画布预览：按目标比例绘制 bbox 矩形、序号与文字图例；反推可叠加本次对应原图。
+      if (pv) {
+        const num = (v) => {
+          const n = Number(v)
+          if (Number.isFinite(n) && n > 0) return n
+          const f = parseFloat(String(v))
+          return Number.isFinite(f) && f > 0 ? f : 0
+        }
+        const pw = num(pv.width)
+        const ph = num(pv.height)
+        const ratio = pw > 0 && ph > 0 ? (pw + ' / ' + ph) : '1 / 1'
+        const pct = (v) => {
+          const n = Number(v)
+          return (Number.isFinite(n) ? n : 0) + '%'
+        }
+        const boxColor = (i) => 'hsl(' + ((i * 67 + 210) % 360) + ' 72% 45%)'
+        const ov = pv.overlay
+        const boxes = Array.isArray(pv.boxes) ? pv.boxes : []
+        const rtW = pv.width
+        const rtH = pv.height
+        body.push(h('div', { key: 'preview', className: 'pl-preview' },
+          h('div', { className: 'pl-canvas-meta' },
+            h('span', null, t('画布 ', 'Canvas '), h('strong', null, String(rtW) + '×' + String(rtH))),
+            h('span', null, t('元素 ', 'Elements '), h('strong', null, String(boxes.length))),
+            h('span', { className: 'pl-canvas-chip pl-canvas-chip-ok' }, t('校验通过', 'Valid')),
+            pv.summary ? h('span', null, String(pv.summary)) : null),
+          h('div', { className: 'pl-preview-stage', 'aria-hidden': true, style: { aspectRatio: ratio, width: 'min(100%, 360px, ' + Math.max(1, Math.round(480 * pw / ph)) + 'px)' } },
+            ov
+              ? h('img', {
+                className: 'pl-preview-bg',
+                src: curRevUrl,
+                alt: '',
+                style: { left: pct(ov.left), top: pct(ov.top), width: pct(ov.width), height: pct(ov.height) },
+              })
+              : null,
+            boxes.map((b, i) => h('div', {
+              key: 'pv-box-' + i,
+              className: 'pl-preview-box',
+              style: { left: pct(b.left), top: pct(b.top), width: pct(b.width), height: pct(b.height), color: boxColor(i) },
+            }, h('span', { className: 'pl-preview-box-num' }, String(i + 1))))),
+          boxes.length
+            ? h('div', { className: 'pl-preview-legend' }, boxes.map((b, i) => h('div', { key: 'pv-lg-' + i, className: 'pl-preview-legend-item' },
+              h('span', { className: 'pl-preview-legend-num', style: { background: boxColor(i) } }, String(i + 1)),
+              h('span', { className: 'pl-preview-legend-text' },
+                b.label ? h('span', { className: 'pl-preview-legend-label' }, String(b.label)) : null,
+                String(b.caption || '')))))
+            : h('div', { className: 'pl-muted' }, t('此 Layout 没有可显示的框。', 'This layout has no boxes to display.'))))
+      }
       const toRefine = () => {
         setDraft({ positive: pos })
         if (typeof go === 'function') go('refine')
@@ -904,6 +1053,15 @@ function Composer({ ui }) {
       }
       body.push(h('div', { key: 'actions', className: 'pl-row' },
         h('button', { key: 'copy', type: 'button', className: 'pl-primary', disabled: !pos, onClick: copyPos }, t('复制正向', 'Copy positive')),
+        pv && pv.full
+          ? h('button', {
+            key: 'copy-full',
+            type: 'button',
+            onClick: copyFull,
+            title: t('复制包含 width/height 的完整 Layout JSON', 'Copy the full Layout JSON including width/height'),
+            'aria-label': t('复制完整 JSON（含 width 和 height）', 'Copy full JSON (including width and height)'),
+          }, t('复制完整 JSON', 'Copy full JSON'))
+          : null,
         h('button', { key: 'to-refine', type: 'button', disabled: !pos || isBusy, onClick: toRefine }, t('拿去润色', 'Send to Refine')),
         h('button', { key: 'to-iterate', type: 'button', disabled: !pos || isBusy, onClick: toIterate }, t('拿去迭代', 'Send to Iterate'))))
 
@@ -939,6 +1097,140 @@ function Composer({ ui }) {
     return h('div', { className: 'pl-card pl-stack' },
       h('h3', null, t('结果', 'Result')),
       body)
+  }
+
+  // ── 渲染：MOSS bbox 画布设置块（仅对应 bbox 开关开启时展开；生成/反推独立记忆）──
+  const renderCanvasBlock = (kind) => {
+    const c = canvasApi()
+    if (!c) return null
+    const settings = canvasSettingsOf(kind)
+    if (!settings) return null
+    const meta = canvasMetaOf(kind)
+    const info = canvasInfoOf(kind, meta) || {}
+    const isReverse = kind === 'reverse'
+    const mode = settings.mode
+    const isCustom = mode === 'custom'
+    const dimText = (w, h) => {
+      const a = w === undefined || w === null ? '' : String(w)
+      const b = h === undefined || h === null ? '' : String(h)
+      if (!a && !b) return t('自动', 'Auto')
+      if (a && b) return a + ' × ' + b
+      return a || b
+    }
+    const applyEdit = (action, value, forceCustom) => {
+      const cur = canvasSettingsOf(kind)
+      if (!cur) return
+      let s = cur
+      if (forceCustom && s.mode !== 'custom') s = c.edit(s, 'mode', 'custom', meta)
+      const next = c.edit(s, action, value, meta)
+      setDraft({ [canvasDraftKey(kind)]: next })
+    }
+    const modes = isReverse
+      ? [['original', t('跟随原图', 'Follow original')], ['custom', t('自定义', 'Custom')]]
+      : [['auto', t('自动', 'Auto')], ['custom', t('自定义', 'Custom')]]
+    const fitOptions = [
+      ['contain', t('保持构图（等比适配）', 'Keep composition (contain)')],
+      ['recompose', t('智能重构图', 'Smart recompose')],
+      ['stretch', t('强制拉伸', 'Stretch')],
+    ]
+    const metaBits = []
+    if (isReverse && meta) {
+      const ow = Number(meta.originalWidth || meta.imageWidth || 0) || 0
+      const oh = Number(meta.originalHeight || meta.imageHeight || 0) || 0
+      const iw = Number(meta.imageWidth || 0) || 0
+      const ih = Number(meta.imageHeight || 0) || 0
+      if (ow && oh) metaBits.push(h('span', { key: 'meta-orig' }, t('原图 ', 'Original '), h('strong', null, ow + '×' + oh)))
+      if (iw && ih) metaBits.push(h('span', { key: 'meta-seen' }, t('识图 ', 'Input '), h('strong', null, iw + '×' + ih)))
+    }
+    metaBits.push(h('span', { key: 'meta-target' }, t('目标 ', 'Target '), h('strong', null,
+      info.error ? t('无效', 'Invalid') : dimText(info.width, info.height))))
+    const presets = c.presets && Array.isArray(c.presets) ? c.presets : []
+    const targetText = info.error ? t('无效', 'Invalid') : dimText(info.width, info.height)
+    return h('div', { className: 'pl-canvas-block' },
+      h('div', { className: 'pl-canvas-head' },
+        h('span', { className: 'pl-canvas-title' }, t('画布尺寸', 'Canvas size')),
+        modes.map(([value, label]) => h('button', {
+          key: 'canvas-mode-' + value,
+          type: 'button',
+          className: mode === value ? 'pl-primary' : undefined,
+          'aria-pressed': mode === value,
+          disabled: isBusy,
+          onClick: () => applyEdit('mode', value, false),
+        }, label)),
+        h('span', { className: 'pl-canvas-chip' }, t('目标 ', 'Target ') + targetText)),
+      h('div', { className: 'pl-canvas-meta' }, metaBits),
+      h('div', { className: 'pl-canvas-fields' },
+        h('label', { className: 'pl-canvas-axis' }, t('宽', 'Width'),
+          h('input', {
+            type: 'text',
+            inputMode: 'numeric',
+            value: isCustom ? (settings.width === undefined || settings.width === null ? '' : String(settings.width)) : String(info.width || ''),
+            placeholder: info.width ? String(info.width) : t('自动', 'Auto'),
+            disabled: isBusy || !isCustom,
+            onChange: (e) => applyEdit('width', e.target.value, true),
+          })),
+        h('label', { className: 'pl-canvas-axis' }, t('高', 'Height'),
+          h('input', {
+            type: 'text',
+            inputMode: 'numeric',
+            value: isCustom ? (settings.height === undefined || settings.height === null ? '' : String(settings.height)) : String(info.height || ''),
+            placeholder: info.height ? String(info.height) : t('自动', 'Auto'),
+            disabled: isBusy || !isCustom,
+            onChange: (e) => applyEdit('height', e.target.value, true),
+          })),
+        h('button', { type: 'button', disabled: isBusy, onClick: () => applyEdit('swap', null, true) }, t('⇄ 交换宽高', '⇄ Swap')),
+        h('label', { className: 'pl-check' },
+          h('input', {
+            type: 'checkbox',
+            checked: !!settings.locked,
+            disabled: isBusy || !isCustom,
+            onChange: (e) => applyEdit('locked', e.target.checked, false),
+          }), ' ', t('锁定比例', 'Lock ratio'))),
+      presets.length
+        ? h('div', { className: 'pl-canvas-presets' },
+          h('span', { className: 'pl-muted' }, t('快捷尺寸：', 'Presets: ')),
+          presets.map((p) => {
+            const pw = Array.isArray(p) ? p[0] : p && p.width
+            const ph = Array.isArray(p) ? p[1] : p && p.height
+            if (!pw || !ph) return null
+            const activePreset = isCustom && Number(settings.width) === Number(pw) && Number(settings.height) === Number(ph)
+            return h('button', {
+              key: 'canvas-preset-' + pw + 'x' + ph,
+              type: 'button',
+              className: activePreset ? 'pl-primary' : undefined,
+              'aria-pressed': activePreset,
+              disabled: isBusy,
+              onClick: () => applyEdit('preset', [Number(pw), Number(ph)], true),
+            }, pw + '×' + ph)
+          }))
+        : null,
+      info.different
+        ? h('div', { className: 'pl-field' },
+          h('label', null, t('与原图比例不同时的处理方式', 'When aspect ratio differs from the source')),
+          h('select', {
+            value: ['contain', 'recompose', 'stretch'].includes(settings.fit) ? settings.fit : 'contain',
+            disabled: isBusy,
+            onChange: (e) => applyEdit('fit', e.target.value, false),
+          }, fitOptions.map(([value, label]) => h('option', { key: value, value }, label))))
+        : null,
+      info.suggestion
+        ? h('button', {
+          type: 'button',
+          className: 'pl-suggest',
+          disabled: isBusy,
+          onClick: () => applyEdit('align', null, true),
+        }, t(
+          '建议改为 ' + info.suggestion[0] + '×' + info.suggestion[1] + '（点击应用，不会自动修改）',
+          'Suggested ' + info.suggestion[0] + '×' + info.suggestion[1] + ' (click to apply; not changed automatically)'))
+        : null,
+      h('div', { className: 'pl-muted' }, t('宽高须为 16 的正整数倍；不合法时请修改或点击建议应用，不会自动改写输入。', 'Width and height must be positive multiples of 16; correct invalid input or click the suggestion to apply it. Input is never changed automatically.')),
+      info.notice ? h('div', { className: 'pl-muted', role: 'status' }, String(info.notice)) : null,
+      info.summary ? h('div', { className: 'pl-muted' }, String(info.summary)) : null,
+      info.error
+        ? h('div', { className: 'pl-error', role: 'status' }, String(info.error))
+        : info.canvas
+          ? h('div', { className: 'pl-ok', role: 'status' }, t('画布校验通过', 'Canvas valid'))
+          : h('div', { className: 'pl-muted', role: 'status' }, t('自动模式：由服务按内容决定画布，不提交固定尺寸。', 'Auto mode: the service decides the canvas from the content; no fixed size is submitted.')))
   }
 
   const renderBboxSwitch = (key, wd14 = false) => {
@@ -993,6 +1285,7 @@ function Composer({ ui }) {
         onChange: (e) => setDraft({ base: e.target.value }),
       })),
     renderBboxSwitch('genBboxStyle'),
+    isMoss && d.genBboxStyle === true ? renderCanvasBlock('gen') : null,
     h('div', { className: 'pl-row' },
       h('button', { type: 'button', className: 'pl-primary', disabled: isBusy, onClick: doGen }, t('生成提示词', 'Generate prompt')),
       isNibbles
@@ -1142,6 +1435,7 @@ function Composer({ ui }) {
         }, t('配置 VLM 服务', 'Configure VLM service'))),
       vlmBits.length ? h('div', { className: 'pl-muted' }, vlmBits.join(' · ')) : null,
       renderBboxSwitch('revBboxStyle', engine === 'wd14'),
+      bboxChecked ? renderCanvasBlock('reverse') : null,
       h('div', { className: 'pl-row' },
         h('button', { type: 'button', className: 'pl-primary', disabled: isBusy, onClick: doReverse }, t('反推', 'Reverse')),
         h('label', { className: 'pl-check' },

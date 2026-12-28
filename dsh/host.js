@@ -673,6 +673,15 @@ export async function apply(ctx) {
           type: 'string',
           description: 'Optional composition preset (e.g. auto, preserve, framed_depth, negative_space).',
         },
+        bboxStyle: { type: 'boolean', description: 'Return MOSS Layout JSON (mode=gen, family=moss only).' },
+        layoutCanvas: {
+          type: 'object', description: 'Target pixels with bboxStyle=true. Both dimensions must be multiples of 16.',
+          properties: {
+            width: { type: 'integer', minimum: 16, multipleOf: 16 },
+            height: { type: 'integer', minimum: 16, multipleOf: 16 },
+          },
+          required: ['width', 'height'], additionalProperties: false,
+        },
         hardNote: {
           type: 'string',
           description: 'Optional strict constraint that must be preserved.',

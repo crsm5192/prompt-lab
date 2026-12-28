@@ -1,6 +1,6 @@
 {
   "name": "prompt-lab-dsh",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Local-first AI image prompt studio for DeepSeek Harness and standalone web deployment.",
   "type": "module",
   "license": "MIT",
@@ -28,6 +28,7 @@
     "dsh/build-client.mjs",
     "dsh/ui/*.js",
     "web/*.js",
+    "web/public/layout-canvas.js",
     "web/package.json",
     "web/rules.json",
     "web/config.json",

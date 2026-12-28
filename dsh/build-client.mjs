@@ -11,7 +11,7 @@ import { Script } from 'node:vm'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const UI_DIR = join(HERE, 'ui')
 const OUT_FILE = join(HERE, 'client.js')
-const SOURCES = ['app.js', 'composer.js', 'library.js', 'settings.js']
+const SOURCES = ['../../web/public/layout-canvas.js', 'app.js', 'composer.js', 'library.js', 'settings.js']
 const MODULE_ID = 'prompt-lab-dsh'
 
 function readSource(name) {
