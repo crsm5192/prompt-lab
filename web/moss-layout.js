@@ -229,3 +229,65 @@ export function normalizeLayoutOutput(text, { bboxStyle = false, size, targetSiz
   return { kind: 'compiled', positive: compiled, width: out.width, height: out.height,
     ...(scaled ? { scaledFrom: `${j.width}x${j.height}` } : {}) }
 }
+
+// 只编译上一版。紧凑的中心坐标不含尺寸，不能借用模型新报的尺寸或用局部框反推。
+export function createLayoutLock(positive, size) {
+  const original = normalizeLayoutOutput(positive, { size })
+  if (!original) return null
+  require(original.kind !== 'draft-incomplete', '锁定 Layout 草稿需要原始 width/height 或 params.size')
+  const { width, height } = original
+  const base = JSON.parse(original.positive)
+  // 临时序号仅在模型往返中使用，同一标签可以出现多次，不能按 label 查找并重排。
+  const items = base.items.map((item, sourceIndex) => ({ ...item, sourceIndex }))
+  return {
+    base, size: width ? `${width}x${height}` : '', prompt: JSON.stringify({ ...base, items }),
+    captionIndex: uniquePositions(base.items, 'caption'),
+    boxIndex: uniquePositions(base.items, 'bbox'),
+    draftIndex: original.kind === 'compiled' ? uniquePositions(JSON.parse(positive).items, 'bbox') : null,
+  }
+}
+
+// 兼容没有回传临时序号的端点：用同标签内唯一的原描述或原框核对位置；
+// 剩下至多一项可由排除法确定。无法确定时请求重试，不猜测文字属于哪个框。
+function uniquePositions(items, key) {
+  const positions = new Map()
+  for (const [i, item] of items.entries()) {
+    const id = JSON.stringify([item.label, item[key]])
+    positions.set(id, positions.has(id) ? null : i)
+  }
+  return item => positions.get(JSON.stringify([item.label, item[key]]))
+}
+
+export function applyLayoutLock(lock, candidate) {
+  const { base } = lock
+  let edit
+  try { edit = JSON.parse(candidate) } catch { throw new Error('保持 Layout 几何时必须返回 Layout JSON') }
+  fields(edit, new Set(['summary', 'items', 'width', 'height', 'bbox_format', 'bbox_coord_space']), ['summary', 'items'], '锁定 Layout')
+  fields(edit.summary, new Set(['caption', 'meta', 'palette', 'canvas']), ['caption'], 'summary')
+  require(Array.isArray(edit.items) && edit.items.length === base.items.length,
+    `保持 Layout 几何时 items 数量必须为 ${base.items.length}`)
+  const { canvas, ...summary } = edit.summary
+  const boxIndex = edit.bbox_format === 'yxyx' ? lock.boxIndex : edit.bbox_format === 'xyxy' ? lock.draftIndex : null
+  const unresolved = new Set()
+  const allowed = new Set(['sourceIndex', 'label', 'bbox', 'caption', 'text', 'tags', 'palette'])
+  const items = base.items.map((original, i) => {
+    const item = edit.items[i]
+    fields(item, allowed, ['label', 'caption'], `items[${i}]`)
+    const { sourceIndex, label, bbox, ...changes } = item
+    const orderError = `items[${i}] 的顺序或 label 不符，请按原顺序保留每个 sourceIndex 和 label`
+    require(label === original.label, orderError)
+    if (sourceIndex !== undefined) {
+      require(sourceIndex === i, orderError)
+    } else {
+      const matched = lock.captionIndex(item) ?? boxIndex?.(item)
+      if (matched != null) require(matched === i, orderError)
+      else {
+        require(!unresolved.has(label), `无法核对 ${label} 元素顺序，请逐项返回原 sourceIndex`)
+        unresolved.add(label)
+      }
+    }
+    return { ...original, ...changes }
+  })
+  // 仅合入文字；保留原 canvas、label 和 bbox，复用编译器校验所有文字字段。
+  return serializeLayout({ summary: { ...base.summary, ...summary }, items }, box => box)
+}

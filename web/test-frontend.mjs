@@ -787,6 +787,69 @@ function canvasPage() {
   return { $, state, context, copied, data, result }
 }
 
+test('Web iteration keeps original canvas on transfer, unlocks explicitly and resets for new geometry', async () => {
+  const { $, state, context, result, data } = canvasPage()
+  const requests = []
+  data.items[0].label = 'object'
+  result.positive = JSON.stringify(data)
+  state.result = result
+  context.setTab = () => {}
+  context.post = async (_url, payload) => { requests.push(payload); return result }
+  vm.runInContext(segment("$('iterPos').oninput", "$('iterImageAssist').onchange")
+    + segment("$('toIterate').onclick", "$('probe').onclick"), context)
+  $('outPos').value = result.positive
+  $('toIterate').onclick()
+  assert.ok(!$('iterLockField').classList.contains('hidden'))
+  assert.equal($('iterLock').checked, true)
+  assert.match($('iterLockHint').textContent, /1 个框 · 1024x1024/)
+  $('iterPos').value = result.positive.replace('centered', 'blue')
+  $('iterPos').oninput()
+  await context.run('iterate')
+  assert.equal(requests.at(-1).lockLayout, true)
+  assert.equal(requests.at(-1).params.size, '1024x1024')
+  assert.equal(requests.at(-1).layoutCanvas, undefined)
+  $('iterLock').checked = false
+  $('iterLock').onchange()
+  assert.match($('iterLockHint').textContent, /已解锁/)
+  const edited = $('iterPos').value
+  $('iterPos').value = edited.slice(0, -1)
+  $('iterPos').oninput()
+  assert.ok($('iterLockField').classList.contains('hidden'))
+  $('iterPos').value = edited.replace('blue', 'green')
+  $('iterPos').oninput()
+  assert.equal($('iterLock').checked, false)
+  assert.equal(state.iterLayout.size, '1024x1024')
+  state.family = 'anima'
+  context.syncIterationLock()
+  assert.ok($('iterLockField').classList.contains('hidden'))
+  state.family = 'moss'
+  context.syncIterationLock()
+  assert.equal($('iterLock').checked, false)
+  await context.run('iterate')
+  assert.equal(requests.at(-1).lockLayout, false)
+  assert.equal(requests.at(-1).params, undefined)
+  $('toIterate').onclick()
+  assert.equal($('iterLock').checked, true)
+  $('iterLock').checked = false
+  $('iterLock').onchange()
+  $('iterPos').value = result.positive.replace('-256', '-128')
+  $('iterPos').oninput()
+  assert.equal($('iterLock').checked, true)
+  assert.match($('iterLockHint').textContent, /缺少原尺寸/)
+  await context.run('iterate')
+  assert.equal(requests.at(-1).params, undefined)
+  $('iterPos').value = 'A plain caption.'
+  $('iterPos').oninput()
+  assert.ok($('iterLockField').classList.contains('hidden'))
+  await context.run('iterate')
+  assert.equal(requests.at(-1).lockLayout, undefined)
+  state.family = 'anima'
+  $('toIterate').onclick()
+  assert.ok($('iterLockField').classList.contains('hidden'))
+  await context.run('iterate')
+  assert.equal(requests.at(-1).lockLayout, undefined)
+})
+
 test('Web MOSS preview exports complete JSON and invalidates the original overlay on fit, size or image changes', async () => {
   const { $, state, context, copied, data } = canvasPage()
   await context.run('reverse')

@@ -699,6 +699,10 @@
         <h3>④ 迭代</h3>
         <label>当前提示词（正向）</label>
         <textarea id="iterPos" class="mono"></textarea>
+        <div id="iterLockField" class="hidden">
+          <label class="row" style="justify-content:flex-start;gap:8px"><input id="iterLock" type="checkbox" checked style="width:auto" aria-describedby="iterLockHint"> 保持 Layout 几何</label>
+          <div class="hint" id="iterLockHint" role="status"></div>
+        </div>
         <label>本轮修改要求</label>
         <textarea id="feedback" placeholder="例：把光线改成逆光，加一点雾气"></textarea>
         <label class="row" style="justify-content:flex-start;gap:8px"><input id="iterImageAssist" type="checkbox" style="width:auto"> 使用迭代页图片辅助迭代</label>
@@ -953,6 +957,7 @@ const taskActions = {
 };
 function busy(kind) {
   for (const [id] of Object.values(taskActions)) $(id).disabled = Boolean(kind);
+  $('iterLock').disabled = Boolean(kind);
   $('genBboxStyle').disabled = Boolean(kind);
   $('bboxStyle').disabled = Boolean(kind) || $('engine').value === 'wd14';
   $('taskProgress').classList.toggle('hidden', !kind);
@@ -1026,6 +1031,7 @@ function renderFams() {
   const famKind = (state.families.find((f) => f.id === state.family) || {}).kind || '';
   $('genBboxStyleField')?.classList.toggle('hidden', famKind !== 'NL+layout');
   $('bboxStyleField')?.classList.toggle('hidden', famKind !== 'NL+layout');
+  syncIterationLock();
   syncBboxStyle();
   state.families.forEach((f) => {
     const b = document.createElement('button');
@@ -1108,6 +1114,21 @@ function canvasSubmission(kind, meta) {
 function canvasIsMoss() {
   const fam = (state.families || []).find((f) => f.id === state.family);
   return !!fam && fam.kind === 'NL+layout';
+}
+function syncIterationLock(reset = false) {
+  const field = $('iterLockField');
+  if (!field) return;
+  const c = canvasApi();
+  if (!c || !canvasIsMoss()) { field.classList.add('hidden'); return; }
+  const toggle = $('iterLock');
+  const { layout, remembered, locked } = c.iterationEdit($('iterPos').value, state.result, state.iterLayout, toggle.checked, reset);
+  toggle.checked = locked;
+  state.iterLayout = remembered;
+  field.classList.toggle('hidden', !layout);
+  if (!layout) return;
+  $('iterLockHint').textContent = toggle.checked
+    ? `${layout.count} 个框 · ${layout.size || '缺少原尺寸，暂不能预览'}。只改文字，保持框的位置、大小和顺序。要调整布局，请取消勾选。`
+    : '已解锁，模型可按反馈移动、增删或重排框。';
 }
 function canvasIsBusy() { return !!state.activeTask || !!state.canvasBusy; }
 function canvasDimText(info, kind) {
@@ -1847,7 +1868,7 @@ function renderResult(r) {
   // 长度为估算值；具体格式和长度告警显示在 notes 中，不自动裁剪
   const len = r.length;
   const el = $('outLen');
-  if (r.bboxStyle === true) {
+  if (r.bboxStyle === true || r.layoutLocked === true) {
     el.className = 'len';
     el.textContent = 'MOSS Layout JSON · abs_centralized / yxyx · 复制正向即可使用。';
   } else if (len && len.words) {
@@ -1931,6 +1952,10 @@ async function run(kind) {
         feedback: $('feedback').value,
         ...modelOptions, hardNote,
       };
+      if (isMoss && typeof PLCanvas !== 'undefined') {
+        const layout = PLCanvas.iteration(payload.positive, state.result, state.iterLayout);
+        Object.assign(payload, PLCanvas.iterationOptions(layout, $('iterLock').checked));
+      }
       if (imageAssist) {
         if (!state.iterImageB64) throw new Error('请先在迭代页选择本轮图片，再启用图片辅助迭代');
         payload.imageAssist = true;
@@ -2002,6 +2027,8 @@ $('runAssemble').onclick = () => run('assemble');
 $('runNai').onclick = () => run('convert');
 $('runRefine').onclick = () => run('refine');
 $('runIterate').onclick = () => run('iterate');
+$('iterPos').oninput = () => syncIterationLock();
+$('iterLock').onchange = () => syncIterationLock();
 $('iterImageAssist').onchange = () => {
   $('iterImageOptions').classList.toggle('hidden', !$('iterImageAssist').checked);
 };
@@ -2022,6 +2049,7 @@ $('toRefine').onclick = () => {
 };
 $('toIterate').onclick = () => {
   $('iterPos').value = $('outPos').value;
+  syncIterationLock(true);
   setTab('iterate', true);
 };
 $('probe').onclick = async () => {

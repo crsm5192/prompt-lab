@@ -98,6 +98,36 @@ const PLCanvas = (() => {
     return s
   }
 
+  // 只关联实际带入的结果与当前几何；替换输入后不借用上次画布或生成/反推的设置。
+  function iteration(text, result, previous) {
+    if (typeof text !== 'string' || !text.trimStart().startsWith('{')) return null
+    let data
+    try { data = JSON.parse(text) } catch { return null }
+    if (!data?.summary || !Array.isArray(data.items) || !data.items.length) return null
+    const key = JSON.stringify([data.bbox_coord_space, data.bbox_format, data.width, data.height,
+      data.items.map(item => [item?.label, item?.bbox])])
+    const source = typeof result?.positive === 'string' && text.trim() === result.positive.trim() ? result : null
+    const width = data.width ?? source?.layout?.width
+    const height = data.height ?? source?.layout?.height
+    const size = valid(width) && valid(height) ? `${width}x${height}`
+      : /^\d+\s*[x×]\s*\d+$/i.test(source?.params?.size) ? source.params.size
+        : previous?.key === key ? previous.size : ''
+    return { key, size, count: data.items.length }
+  }
+
+  // 编辑途中 JSON 可能短暂无效。保留上次有效的几何与选择，但只对当前有效输入提交锁。
+  function iterationEdit(text, result, previous, locked, reset = false) {
+    const layout = iteration(text, result, reset ? null : previous)
+    const changed = layout && layout.key !== previous?.key
+    return { layout, remembered: reset ? layout : layout || previous, locked: reset || !!changed || locked !== false }
+  }
+
+  function iterationOptions(layout, locked) {
+    if (!layout) return {}
+    if (locked === false) return { lockLayout: false }
+    return { lockLayout: true, ...(layout.size ? { params: { size: layout.size } } : {}) }
+  }
+
   // Derive all boxes from the *returned* target, never from the editable form.
   function preview(result, en = false, currentImage = null) {
     const layout = result?.layout
@@ -136,5 +166,5 @@ const PLCanvas = (() => {
       full: JSON.stringify({ ...data, width, height }, null, 2) }
   }
 
-  return Object.freeze({ presets, defaults, edit, info, preview })
+  return Object.freeze({ presets, defaults, edit, info, preview, iteration, iterationEdit, iterationOptions })
 })()

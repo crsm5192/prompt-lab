@@ -107,6 +107,13 @@ function Composer({ ui }) {
 
   // ── MOSS Layout 画布：生成 / 反推独立记忆，逻辑全部委托共享 PLCanvas ────────
   const canvasApi = () => (typeof PLCanvas !== 'undefined' && PLCanvas && typeof PLCanvas.info === 'function' ? PLCanvas : null)
+  const iterHintId = React.useId()
+  const iterLayout = isMoss && activeTab === 'iterate' ? canvasApi()?.iteration(d.positive, result, d.iterLayout) : null
+  const iterLocked = d.lockLayout !== false || d.iterLayout?.key !== iterLayout?.key
+  const setIterationInput = (positive, reset = false) => {
+    const next = canvasApi()?.iterationEdit(positive, result, d.iterLayout, d.lockLayout, reset)
+    setDraft({ positive, iterLayout: next?.remembered, lockLayout: next?.locked })
+  }
   const canvasDraftKey = (kind) => (kind === 'reverse' ? 'revCanvas' : 'genCanvas')
   const canvasMetaOf = (kind) => (kind === 'reverse' && revImg && revImg.meta ? revImg.meta : null)
   const canvasSettingsOf = (kind) => {
@@ -493,7 +500,7 @@ function Composer({ ui }) {
       positive: d.positive || '',
       feedback: d.feedback || '',
       hardNote,
-    }, modelOptions())
+    }, modelOptions(), canvasApi()?.iterationOptions(iterLayout, iterLocked))
     if (d.imageAssist) {
       if (!iterImg || !iterImg.b64) throw new Error(t('请先在迭代页选择本轮图片，再启用图片辅助迭代', 'Select an iteration image before enabling image-assisted iteration'))
       payload.imageAssist = true
@@ -857,7 +864,7 @@ function Composer({ ui }) {
     const notes = r && Array.isArray(r.notes)
       ? r.notes.filter((n) => n !== null && n !== undefined && String(n).trim())
       : []
-    const isBbox = !!(r && r.bboxStyle === true)
+    const isBbox = !!(r && (r.bboxStyle === true || r.layoutLocked === true))
     const cApi = canvasApi()
     const curRevId = revImg && revImg.id ? String(revImg.id) : ''
     const curRevUrl = revImg && revImg.dataUrl ? String(revImg.dataUrl) : ''
@@ -871,7 +878,9 @@ function Composer({ ui }) {
     const body = []
     if (isBbox && !pv) {
       body.push(h('div', { key: 'preview-unavailable', className: 'pl-muted', role: 'status' },
-        t('布局文本仍可复制；预览仅在 Layout 结构和边界校验通过时显示。',
+        r.layoutLocked && !r.layout
+          ? t('已保留原框。缺少画布尺寸，暂不能预览；仍可复制正向。', 'Original boxes kept. Canvas size is unknown, so only the prompt is available to copy.')
+          : t('布局文本仍可复制；预览仅在 Layout 结构和边界校验通过时显示。',
           'The Layout text is still available; preview appears only when structure and bounds validate.')))
     }
     if (!r) {
@@ -1047,7 +1056,7 @@ function Composer({ ui }) {
         say(t('已带到润色', 'Moved to Refine'))
       }
       const toIterate = () => {
-        setDraft({ positive: pos })
+        setIterationInput(pos, true)
         if (typeof go === 'function') go('iterate')
         say(t('已带到迭代', 'Moved to Iterate'))
       }
@@ -1349,8 +1358,17 @@ function Composer({ ui }) {
           rows: 5,
           value: d.positive || '',
           disabled: isBusy,
-          onChange: (e) => setDraft({ positive: e.target.value }),
+          onChange: (e) => setIterationInput(e.target.value),
         })),
+      iterLayout ? h('div', { className: 'pl-stack' },
+        h('label', { className: 'pl-check' },
+          h('input', { type: 'checkbox', checked: iterLocked, disabled: isBusy, 'aria-describedby': iterHintId,
+            onChange: (e) => setDraft({ iterLayout, lockLayout: e.target.checked }) }),
+          ' ', t('保持 Layout 几何', 'Keep Layout geometry')),
+        h('div', { id: iterHintId, className: 'pl-muted', role: 'status' }, iterLocked
+          ? t(`${iterLayout.count} 个框 · ${iterLayout.size || '缺少原尺寸，暂不能预览'}。只改文字，保持框的位置、大小和顺序。要调整布局，请取消勾选。`,
+            `${iterLayout.count} boxes · ${iterLayout.size || 'no preview without original size'}. Only text changes. Uncheck to move, resize or reorder boxes.`)
+          : t('已解锁，模型可按反馈移动、增删或重排框。', 'Unlocked. The model may move, add, remove or reorder boxes.'))) : null,
       h('div', { className: 'pl-field' },
         h('label', null, t('本轮修改要求', 'Requested changes for this round')),
         h('textarea', {
@@ -1361,7 +1379,7 @@ function Composer({ ui }) {
           placeholder: t('例：把光线改成逆光，加一点雾气', 'e.g. Change the lighting to backlight and add a little mist'),
           onChange: (e) => setDraft({ feedback: e.target.value }),
         })),
-      h('div', { className: 'pl-muted' }, t('迭代会按目标族长度预算自动重组正文：保留上一版设定与本轮修改，输出完整最终状态。', 'Iteration rewrites the full prompt within the target family length budget, keeping the previous setting and this round of changes and returning a complete final state.')),
+      !iterLayout && h('div', { className: 'pl-muted' }, t('迭代会按目标族长度预算自动重组正文：保留上一版设定与本轮修改，输出完整最终状态。', 'Iteration rewrites the full prompt within the target family length budget, keeping the previous setting and this round of changes and returning a complete final state.')),
       h('label', { className: 'pl-check' },
         h('input', {
           type: 'checkbox',

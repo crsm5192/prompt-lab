@@ -6,6 +6,7 @@ import { detectRefusal, extractTagsFromVlm } from './vlm.js'
 import { imageMetadata } from './image-meta.js'
 import { qualityDirection } from './art-direction.js'
 import { bboxPlan } from './moss-bbox.js'
+import { createLayoutLock } from './moss-layout.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout } from './output.js'
@@ -118,10 +119,10 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     return (index < 0 ? text : text.slice(0, index)).trim()
   }
 
-  // 部分端点直接返回 Layout 根对象；只在明确选择 bbox 时接管，仍须通过完整校验。
-  function readReply(text, bboxStyle) {
+  // 部分端点直接返回 Layout 根对象；只在明确需要 Layout 时接管，仍须通过完整校验。
+  function readReply(text, expectLayout) {
     const parsed = extractJson(text)
-    if (bboxStyle && parsed?.summary && parsed.items && !('positive' in parsed)) return { positive: parsed }
+    if (expectLayout && parsed?.summary && parsed.items && !('positive' in parsed)) return { positive: parsed }
     return parsed
   }
 
@@ -193,7 +194,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       }
     }
 
-    const parsed = readReply(r.text, opts.bboxStyle)
+    const parsed = readReply(r.text, opts.bboxStyle || opts.layoutLock)
     const meta = {
       family: payload.family,
       familyLabel: asString(f.label) || payload.family,
@@ -251,7 +252,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     // 能确定性修正的（语序反了、缺 _(series) 后缀）直接改正文，其余写进备注。
     let anchors = []
     // 标签修正不能在结构化结果上做整串替换，否则会改动文字项或触发词。
-    if (!opts.bboxStyle && payload.verifyAnchors !== false) {
+    if (!opts.bboxStyle && !opts.layoutLock && payload.verifyAnchors !== false) {
       try {
         const v = await verifyAnchors(deps, {
           character: parsed.characterTag,
@@ -599,16 +600,16 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     // 先编译，再写入 summary.caption；绝不在 JSON 外拼接提示词柜前缀。
     try { if (allowLayout) compileResultLayout(result, family, opts) } catch (e) { throw Object.assign(e, { status: 502 }) }
     // From here on, validate only the compiled target grid, including after adding prefixes.
-    const finalOpts = { ...opts, draftSize: opts.targetSize }
+    const finalOpts = { ...opts, draftSize: opts.targetSize, layoutLock: null }
     if (family?.kind === 'NL+layout') result.bboxStyle = bboxStyle
     if (prefixes.length && !validateOutput(result.positive, family, result.params, finalOpts).unusable) {
       result.positive = prependEntries(result.positive, prefixes, family)
     }
-    if (prefixes.length || result.layout) result.length = measureLength(result.positive, family, rules)
+    if (prefixes.length || result.layout || result.layoutLocked) result.length = measureLength(result.positive, family, rules)
     if (prefixes.length && !bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
     result.validation = { ...validateOutput(result.positive, family, result.params, finalOpts), retried }
     result.quality = { ...reviewPrompt(result, family, payload), retried, repairAttempts }
-    if (bboxStyle && !result.validation.valid) throw Object.assign(new Error('MOSS Layout 校验失败：' + result.validation.issues.join('；')), { status: 502 })
+    if ((bboxStyle || opts.layoutLock) && !result.validation.valid) throw Object.assign(new Error('MOSS Layout 校验失败：' + result.validation.issues.join('；')), { status: 502 })
     if (result.validation.unusable) throw Object.assign(new Error('模型未返回可用提示词'), { status: 502 })
     const budget = result.quality.budget
     if (budget?.enforced && result.length) {
@@ -631,7 +632,13 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const family = familyOf(payload.family)
     const bboxStyle = payload.bboxStyle === true
     if (bboxStyle && (mode !== 'gen' || family?.kind !== 'NL+layout')) throw inputError('生成接口的 bboxStyle 仅适用于 MOSS 生成')
-    const opts = { mode, bboxStyle, ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || wantsLayout(payload) }
+    let layoutLock = null
+    if (mode === 'iterate' && family?.kind === 'NL+layout' && payload.lockLayout !== false) {
+      try { layoutLock = createLayoutLock(payload.positive, payload.params?.size) }
+      catch (e) { throw inputError('原 Layout 无效：' + e.message) }
+      if (!layoutLock && payload.lockLayout === true) throw inputError('保持 Layout 几何需要有效的原 Layout JSON')
+    }
+    const opts = { mode, bboxStyle, layoutLock, ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || wantsLayout(payload) }
     const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, mode)
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
@@ -642,7 +649,8 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     while (true) {
       signal?.throwIfAborted()
       const validation = validateOutput(result.positive, family, result.params, opts)
-      const quality = reviewPrompt(result, family, payload)
+      // 锁定时只按结构重试一次；错误的散文回复不进入普通正文的超长重组循环。
+      const quality = layoutLock ? { valid: true, issues: [] } : reviewPrompt(result, family, payload)
       if (validation.valid && quality.valid) break
       // Ordinary format/quality gets one correction; iteration keeps repacking until it fits.
       const overBudget = quality.budget?.enforced && quality.budget.exceeded
@@ -653,11 +661,12 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       const targetRatio = Math.max(0.35, 0.9 - (repairAttempts - 1) * 0.1 - stalled * 0.05)
       try {
         const repair = repairInstruction(family, [...validation.issues, ...quality.issues], opts)
-          + '\n【待修正候选】' + JSON.stringify({ positive: result.positive })
+          + (layoutLock ? '\n请从原始 Layout 重新修改文字，不要沿用错误候选。' : '\n【待修正候选】' + JSON.stringify({ positive: result.positive }))
           + (quality.budget?.enforced ? `\n【完整重组验收】第 ${repairAttempts} 次重组，当前约 ${quality.approximateTokens} token。保留上一版全部画面事实、本轮反馈、触发词和引用文字；标签与正文共计 ≤ ${quality.budget.maxTokens} 个应用估算 token，英文优先约 ${Math.floor(quality.budget.maxTokens * targetRatio / 1.45)} 词。重新写一份自洽最终状态，移除旧错误表达与同义重复，不追加补丁，不机械截断，不改采样参数。` : '')
           + (quality.budget?.enforced ? '\n反馈重点保护的细节沿用原文具体称谓，不能将其泛化；核对数量、形状、接触和相对位置，先省通用修饰，不改物件或文字落位、不补新视线。' : '')
           + (overBudget && repairAttempts > 1 ? '\n【切换重组策略】前轮仍超预算，不能只沿用长句骨架换几个词。先在内部整合主体、动作接触、服装、构图和光影的最终事实，再从头组织简洁正文；将同一物件的属性并入同一处，标签与正文不重复整套清单，省去通用修饰，用紧凑分句承载不同细节。超限只说明本轮仍需优化，继续重写到预算内。' : '')
-        const corrected = await doComposeOnce({ ...payload, formatRepair: repair, hardNote: [payload.hardNote, repair].filter(Boolean).join('\n') }, signal, blend, opts)
+        const hardNote = layoutLock ? payload.hardNote : [payload.hardNote, repair].filter(Boolean).join('\n')
+        const corrected = await doComposeOnce({ ...payload, formatRepair: repair, hardNote }, signal, blend, opts)
         signal?.throwIfAborted()
         corrected.llmMs += result.llmMs || 0
         if (quality.budget?.enforced) corrected.params = first.params

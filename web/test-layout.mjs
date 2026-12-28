@@ -1,7 +1,7 @@
 // Layout 编译器测试：基准值来自官方 references/layout.md 的换算验算
 // （1536×1024 画布，杯子草稿框 [176,224,800,864] → [-288,-592,352,32]）
 import assert from 'node:assert'
-import { compileLayoutDraft, looksLikeLayoutDraft } from './moss-layout.js'
+import { applyLayoutLock, compileLayoutDraft, createLayoutLock, looksLikeLayoutDraft } from './moss-layout.js'
 
 let pass = 0, fail = 0
 function t(label, fn) {
@@ -149,6 +149,59 @@ t('中心坐标不得混用坐标系、越界、退化、漏字段或带入草�
   }
   const result = JSON.parse(normalize({ width: 1536, height: 1024 }).positive)
   assert.ok(!('width' in result) && !('height' in result))
+})
+
+t('几何锁：9 个框全部漂移，仅合入文字；再迭代中心坐标不换轴', () => {
+  const poster = { ...draft, width: 1536, height: 864,
+    items: Array.from({ length: 9 }, (_, i) => ({ label: i ? 'object' : 'character', caption: `Subject ${i}.`,
+      bbox: [20.5 + i * 100, 12, 132 + i * 100, 640.1] })) }
+  const lock = createLayoutLock(JSON.stringify(poster))
+  eq(lock.size, '1536x864')
+  const edited = JSON.parse(lock.prompt)
+  edited.summary = { caption: 'Evening.', canvas: 'collage', meta: ['dusk'], palette: ['orange'] }
+  edited.items.forEach((item, i) => Object.assign(item, { bbox: [-512, -512, 512, 512], caption: `New ${i}.`, tags: ['night'], palette: ['blue'] }))
+  const output = applyLayoutLock(lock, JSON.stringify(edited))
+  const j = JSON.parse(output)
+  assert.deepStrictEqual(j.summary, { ...edited.summary, canvas: 'single' })
+  assert.deepStrictEqual(j.items[0].bbox, [-420, -748, 209, -636])
+  assert.deepStrictEqual(j.items, JSON.parse(compileLayoutDraft(poster)).items.map((item, i) =>
+    ({ ...item, caption: `New ${i}.`, tags: ['night'], palette: ['blue'] })))
+  assert.doesNotMatch(output, /sourceIndex|width|height/)
+  const again = createLayoutLock(output, lock.size)
+  eq(applyLayoutLock(again, again.prompt), output)
+  const draftReply = { ...poster, items: poster.items.map(item => ({ ...item, caption: 'An updated subject.' })) }
+  const legacy = JSON.parse(applyLayoutLock(lock, JSON.stringify(draftReply)))
+  assert.deepStrictEqual(legacy.items.map(item => item.bbox), j.items.map(item => item.bbox))
+})
+t('几何锁：同标签元素交换或归属不明不能错配文字；可核实时兼容无临时序号的旧回复', () => {
+  const lock = createLayoutLock(JSON.stringify({ ...draft, items: [draft.items[0],
+    { label: 'object', caption: 'A teapot.', bbox: [800, 200, 1300, 750] }] }))
+  const merge = items => applyLayoutLock(lock, JSON.stringify({ ...lock.base, items }))
+  assert.throws(() => merge(JSON.parse(lock.prompt).items.reverse()), /顺序/)
+  assert.throws(() => merge([...lock.base.items].reverse()), /顺序/)
+  const edits = lock.base.items.map(item => ({ ...item, bbox: [0, 0, 20, 20] }))
+  edits[0].caption = 'A golden cup.'
+  eq(JSON.parse(merge(edits)).items[0].caption, 'A golden cup.')
+  edits[1].caption = 'A blue teapot.'
+  assert.throws(() => merge(edits), /sourceIndex/)
+  assert.throws(() => merge([edits[0]]), /数量/)
+})
+t('几何锁：保护原画布与可选字段，拒绝错误结构或不完整原稿', () => {
+  eq(createLayoutLock('A cup on a table.'), null)
+  const noGrid = { ...draft, width: undefined, height: undefined }
+  assert.throws(() => createLayoutLock(JSON.stringify(noGrid)), /width/)
+  const lock = createLayoutLock(JSON.stringify(noGrid), '1536×1024')
+  const edit = JSON.parse(lock.prompt)
+  delete edit.summary.meta
+  delete edit.items[1].bbox
+  edit.items[1].text = '雨后\nA/B @ noon'
+  const j = JSON.parse(applyLayoutLock(lock, JSON.stringify(edit)))
+  assert.deepStrictEqual(j.summary.meta, draft.summary.meta)
+  eq(j.items[1].text, edit.items[1].text)
+  assert.deepStrictEqual(j.items[1].bbox, lock.base.items[1].bbox)
+  for (const change of [{ label: 'object' }, { caption: '' }, { text: 1 }, { nested: true }]) {
+    assert.throws(() => applyLayoutLock(lock, JSON.stringify({ ...edit, items: [edit.items[0], { ...edit.items[1], ...change }] })))
+  }
 })
 
 console.log('======================================================================')

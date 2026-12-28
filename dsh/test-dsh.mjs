@@ -356,6 +356,8 @@ test('client manifest names providers, factory declares services and uses the co
   assert.match(client, /role: 'switch'/)
   assert.match(client, /genBboxStyle: false/)
   assert.match(client, /revBboxStyle: false/)
+  assert.match(client, /保持 Layout 几何.*Keep Layout geometry/)
+  assert.match(client, /iterationOptions\(iterLayout, iterLocked\)/)
   assert.match(client, /b64, dataUrl: kind === 'iterate' \? dataUrl : original/)
   assert.match(client, /id: curRevId, dataUrl: curRevUrl, key: canvasInfoOf\('reverse'\)\?\.key/)
   assert.match(client, /cApi\.preview\(r, !isZh, image\)/)
@@ -908,6 +910,29 @@ test('prompt_lab_compose exposes bboxStyle and layoutCanvas and generates a canv
   const layout = JSON.parse(value.positive)
   assert.equal(layout.items[0].text, '冬日集市')
   assert.deepEqual(layout.items[0].bbox, [-672, -480, -480, 480])
+})
+
+test('MOSS iteration keeps the same geometry via DSH RPC and the agent tool', async (t) => {
+  const f = await fixture(t)
+  await configureModels(f)
+  const tool = f.tools.find(item => item.name === 'prompt_lab_compose')
+  assert.equal(tool.parameters.properties.lockLayout.type, 'boolean')
+  assert.equal(tool.parameters.properties.params.properties.size.type, 'string')
+  const base = { bbox_coord_space: 'abs_centralized', bbox_format: 'yxyx', summary: { caption: 'A poster.' },
+    items: [{ label: 'object', caption: 'A yellow cup.', bbox: [-768, -432, 768, 432] }] }
+  const edit = { ...base, items: [{ label: 'object', caption: 'A blue cup.', bbox: [-10, -20, 10, 20] }] }
+  const input = { mode: 'iterate', family: 'moss', positive: JSON.stringify(base), feedback: 'Blue cup.', params: { size: '864x1536' } }
+  const reply = { positive: edit, params: { size: '1024x1024' } }
+  f.mock.state.replies.push(reply, reply, reply)
+  const rpc = ok(await f.call('compose', { ...input, lockLayout: true }), 'locked iteration')
+  const automatic = await tool.execute(input, {})
+  for (const result of [rpc, automatic]) {
+    assert.equal(result.params.size, '864x1536')
+    assert.equal(result.validation.valid, true)
+    assert.deepEqual(JSON.parse(result.positive).items[0], { ...edit.items[0], bbox: base.items[0].bbox })
+  }
+  const free = await tool.execute({ ...input, lockLayout: false }, {})
+  assert.deepEqual(JSON.parse(free.positive).items, edit.items)
 })
 
 test('reverse falls back to WD14 on VLM refusal, can force WD14, and fails without fallback', { timeout: 20000 }, async (t) => {

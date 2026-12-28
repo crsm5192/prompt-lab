@@ -1,5 +1,5 @@
-import { fieldText, layoutInstruction } from './engine.js'
-import { normalizeLayoutOutput } from './moss-layout.js'
+import { fieldText, layoutInstruction, layoutLockInstruction } from './engine.js'
+import { applyLayoutLock, normalizeLayoutOutput } from './moss-layout.js'
 import { isCompositionMode } from './art-direction.js'
 import { nibblesCheck } from './nibbles.js'
 import { validateReasoningEffort } from './llm.js'
@@ -31,6 +31,7 @@ export function validateTask(payload, reverse = false) {
   }
   if (payload.composition !== undefined && !isCompositionMode(payload.composition)) throw inputError('未知构图偏好')
   if (payload.bboxStyle !== undefined && typeof payload.bboxStyle !== 'boolean') throw inputError('bboxStyle 必须是布尔值')
+  if (payload.lockLayout !== undefined && typeof payload.lockLayout !== 'boolean') throw inputError('lockLayout 必须是布尔值')
   const canvas = payload.layoutCanvas
   if (canvas !== undefined) {
     if (payload.bboxStyle !== true || (!reverse && mode !== 'gen')) throw inputError('layoutCanvas 仅用于开启 bbox 的 MOSS 生成或反推')
@@ -69,7 +70,7 @@ export function validateOutput(text, family, params = {}, opts = {}) {
     return { valid: false, unusable: true, issues: ['提示词为空或只有占位内容'], advisories }
   }
   const kind = family?.kind || 'tag'
-  if (kind === 'NL+layout' && (opts.bboxStyle || value.startsWith('{'))) {
+  if (kind === 'NL+layout' && (opts.bboxStyle || opts.layoutLock || value.startsWith('{'))) {
     if (opts.mode === 'reverse' && !opts.bboxStyle && !opts.allowLayout) {
       issues.push('本次未启用 Layout / bbox 分区写法：positive 应为普通英文画面描述，不要输出 JSON Layout')
     } else {
@@ -116,7 +117,8 @@ export function repairInstruction(family, issues, opts = {}) {
     + (family.kind === 'Nibbles' ? '按要求使用中日英自然语言，保留指定画师、质量档、引用文字和 [文本::数值] 权重。每个 bbox 后紧跟局部描述及分号。' : '')
     + (family.kind === 'tag' ? 'positive 必须使用逗号分隔的英文短标签。' : '')
     + (family.kind === 'NL+layout'
-      ? (opts.bboxStyle ? bboxInstruction(opts.draftSize || opts.targetSize)
+      ? (opts.layoutLock ? layoutLockInstruction(opts.layoutLock)
+        : opts.bboxStyle ? bboxInstruction(opts.draftSize || opts.targetSize)
         : plainReverseMoss ? '【MOSS 普通英文反推验收】本次未启用 bbox / Layout：positive 必须写 2–4 段完整英文画面描述（段间用空行分隔），严禁输出 JSON Layout、width/height/bbox_coord_space/items 或 [bbox:x1,y1,x2,y2] 区域段。'
           : layoutInstruction())
       : '')
@@ -127,7 +129,13 @@ export function repairInstruction(family, issues, opts = {}) {
 export function compileResultLayout(result, family, opts = {}) {
   if (family.kind !== 'NL+layout') return result
   const { bboxStyle = false, targetSize, draftSize, fit = 'contain', sourceWidth, sourceHeight, key } = opts
-  const text = fieldText(result.positive)
+  let text = fieldText(result.positive)
+  if (opts.layoutLock) {
+    text = applyLayoutLock(opts.layoutLock, text)
+    result.params = { ...result.params, size: opts.layoutLock.size }
+    result.layoutLocked = true
+    result.notes.push(`已保持 Layout 几何：${opts.layoutLock.base.items.length} 个框，${opts.layoutLock.size || '原画布尺寸未知，未推测尺寸'}`)
+  }
   const layout = normalizeLayoutOutput(text, { bboxStyle, targetSize, draftSize, fit, size: result.params?.size })
   if (bboxStyle && !layout) throw new Error('MOSS bbox 必须输出包含 summary 和非空 items 的 Layout JSON')
   if (!layout && text.trim().startsWith('{')) throw Object.assign(new Error('MOSS 正文 JSON 缺少有效的 Layout 结构'), { status: 502 })

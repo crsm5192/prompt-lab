@@ -607,13 +607,14 @@ export function styleFor(family, mode) {
 export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   const f = family || {}
   const bbox = opts.bboxStyle === true && f.kind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
+  const lock = mode === 'iterate' && f.kind === 'NL+layout' && opts.layoutLock
   const fixed = bbox && (opts.draftSize || opts.targetSize)
   const lines = [
     '你是一位视觉设计师与 AI 绘图提示词工程师，服务对象是本地 ComfyUI / 独立出图工作流。',
     `目标模型族：${asString(f.label)}（提示词范式：${KIND_TEXT[asString(f.kind)] || '标签流'}）`,
     '',
     '【输出方式（全程有效，优先级最高）】你的回复必须且只能是一个 JSON 对象：'
-    + (bbox ? '{"positive": {...}, ' : '{"positive": "...", ') + '"params": {...}, "notes": [...], '
+    + (bbox || lock ? '{"positive": {...}, ' : '{"positive": "...", ') + '"params": {...}, "notes": [...], '
     + '"characterTag": "...", "copyrightTag": "..."}。'
     + '不要输出 markdown、设计文档、HTML/SVG 代码、ASCII 示意图或任何解释文字；'
     + '提示词正文只写入 positive。所有模型和任务都只编写正向提示词，禁止在任何字段附加负面词或压制词列表。'
@@ -622,6 +623,8 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     '该模型族的硬性规则（必须严格遵守）：',
   ]
   for (const [i, r] of (Array.isArray(f.rules) ? f.rules : []).entries()) {
+    // 已锁定的 Layout 不是新草稿：不再提示选形态、重新标框或放大文字框。
+    if (lock && /^【(?:按任务选形态|Layout 坐标|尺寸约束|排版自检|交付)/.test(asString(r))) continue
     const rule = fixed && asString(r).startsWith('【尺寸约束】')
       ? `【尺寸约束】草稿和 params.size 均使用 ${fixed}，按此像素网格标框。最终出图尺寸由工作台处理。` : asString(r)
     lines.push(`  ${i + 1}. ${rule}`)
@@ -638,10 +641,10 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   }
 
   lines.push('')
-  lines.push(`标签顺序：${asString(f.order)}`)
+  if (!lock) lines.push(`标签顺序：${asString(f.order)}`)
   const p = f.params || {}
   lines.push(`推荐参数：steps=${asString(p.steps)}; cfg=${asString(p.cfg)}`
-    + `${p.sampler ? `; sampler=${asString(p.sampler)}` : ''}; 尺寸=${fixed || asString(p.size)}`)
+    + `${p.sampler ? `; sampler=${asString(p.sampler)}` : ''}; 尺寸=${lock ? lock.size || '不指定' : fixed || asString(p.size)}`)
 
   // 风格档
   const st = styleFor(f, mode)
@@ -676,7 +679,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     // 实测：上一版是纯标签时，模型会跟着只输出标签，丢掉本族要求的自然语言段。
     // 因为规则里「后半段必须自然语言」与「未被要求改动的部分原样保留」冲突时，
     // 模型选择了后者。这里必须说清：形态按族规范补齐，内容按用户要求保留。
-    lines.push('【形态必须按族规范，不能跟着上一版走】「原样保留」指的是画面内容与设定，'
+    if (!lock) lines.push('【形态必须按族规范，不能跟着上一版走】「原样保留」指的是画面内容与设定，'
       + '不是提示词的书写形态。无论上一版长什么样，输出都必须符合本族规定的结构'
       + `（${asString(f.order)}）。`
       + (asString(f.kind) === 'tag+NL'
@@ -688,7 +691,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
       + '正向用简短的正确状态表达，衣物只有一套时写清一套即可，不展开备用袖子、第二件衣物等否定清单。'
       + '不追加历轮修改历史，不因压缩而删除自然语言段、触发词或引用文字。')
     lines.push('【重组后的细节核对】先省重复和通用修饰，再缩写表达；反馈重点保护的物件、形状、数量和关系沿用上一版的具体称谓，不用更宽泛的上位词代替。剪影、投影等具体形态不能泛化成未说明轮廓的装饰，文字和物件的相对位置保持；不要补未要求的新视线、机位或物件落位。')
-    const budget = promptBudget(f, mode)
+    const budget = lock ? null : promptBudget(f, mode)
     if (budget !== null) lines.push(`【迭代输出长度验收】${f.kind === 'NL+layout' ? '普通正文（Layout 数据除外）' : '正向正文'}必须控制在 ${budget} 个应用估算 token 以内，英文约 ${Math.floor(budget / 1.45)} 词；优先用约 ${Math.floor(budget * 0.9 / 1.45)} 词留下余量。信息预算包含标签与正文，未改变的设定也要简洁重组，不允许只追加本轮补丁。`)
     if (budget !== null) lines.push('超限文本只是待优化的中间稿：重新整合画面事实、替换重复表述，再检查长度，直到完整最终正文进入预算；不要建议用户自行删减，也不要以超限为由停止优化。')
   } else {
@@ -724,11 +727,13 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     lines.push('   若需要分段，只用逗号或自然换行，不要引入任何控制标记。')
   }
   if (extraNote) lines.push(`另外务必遵守用户的额外要求：${extraNote}`)
+  if (lock) lines.push(layoutLockInstruction(lock))
   if (fixed) lines.push(`本次草稿画布固定为 ${fixed}，优先于需求中的其他尺寸；画内文字和物件尺寸原样保留。`)
   lines.push('')
   lines.push('【再次强调输出方式】只输出一个 JSON 对象，不要解释文字，不要 markdown 代码块，'
     + '不要设计文档，不要 SVG/HTML/ASCII 示意图。格式：')
-  lines.push((bbox ? '{"positive": {"width": ..., "height": ..., "bbox_coord_space": "abs", "bbox_format": "xyxy", "summary": {...}, "items": [...]},' : '{"positive": "最终正向提示词",')
+  lines.push((lock ? '{"positive": {"bbox_coord_space": "abs_centralized", "bbox_format": "yxyx", "summary": {...}, "items": [...]},'
+    : bbox ? '{"positive": {"width": ..., "height": ..., "bbox_coord_space": "abs", "bbox_format": "xyxy", "summary": {...}, "items": [...]},' : '{"positive": "最终正向提示词",')
     + ' "params": {"steps": "", "cfg": "", "sampler": "", "size": ""}, "notes": ["不超过 3 条中文要点"],'
     + ' "characterTag": "画面主要角色的 danbooru 标签（无角色留空）", "copyrightTag": "作品名的 danbooru 标签（无作品留空）"}')
   return lines.join('\n')
@@ -745,10 +750,19 @@ export function layoutInstruction() {
     + '用户需要普通 caption 或 tag 串时保持该形态，不强制转成 Layout。'
 }
 
+export function layoutLockInstruction(lock) {
+  return `【保持 Layout 几何】positive 必须是完整的原 Layout 对象，保持 summary.canvas 和全部 ${lock.base.items.length} 个 items 的数量、顺序、sourceIndex、label、bbox 逐项不变。`
+    + '逐字照抄 abs_centralized / yxyx 坐标，不换算、不改框、不重排；sourceIndex 是临时序号，不写进画面文字。'
+    + '仅按反馈修改 summary 的 caption、meta、palette 和各 item 的 caption、text、tags、palette。caption 写英文，画内原文按要求保留。'
+    + '几何锁优先于构图偏好、反馈、参考图和素材。若要求移动框或改格式，仍保持原布局并在 notes 中提示先关闭几何锁。'
+    + (lock.size ? `画布固定为 ${lock.size}，原样填入 params.size。` : '原尺寸未知，params.size 留空。')
+}
+
 /** 拼装用户消息。 */
 export function buildUser(args, mode) {
   const parts = []
   const bbox = args.bboxStyle === true && args.familyKind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
+  const lock = mode === 'iterate' && args.familyKind === 'NL+layout' && args.layoutLock
   if (mode === 'gen') {
     parts.push(`需求描述：${asString(args.brief).trim()}`)
     if (asString(args.base).trim()) parts.push(`必须包含的基底词/触发词：${asString(args.base).trim()}`)
@@ -759,7 +773,7 @@ export function buildUser(args, mode) {
     if (asString(args.base).trim()) parts.push(`必须保留的基底词/触发词：${asString(args.base).trim()}`)
     if (asString(args.note).trim()) parts.push(`额外要求：${asString(args.note).trim()}`)
   } else if (mode === 'iterate') {
-    parts.push(`当前提示词（正向）：\n${asString(args.positive).trim()}`)
+    parts.push(`当前提示词（正向）：\n${lock ? lock.prompt : asString(args.positive).trim()}`)
     // 明确指出上一版缺什么形态——只说「按族规范」模型常常忽略，
     // 点名「你这版缺自然语言段」它才会补。
     const cur = asString(args.positive)
@@ -786,13 +800,15 @@ export function buildUser(args, mode) {
     if (asString(args.note).trim()) parts.push(`额外要求：${asString(args.note).trim()}`)
   }
   if (asString(args.hardNote).trim()) parts.push(`【用户硬约束】${asString(args.hardNote).trim()}`)
-  parts.push(qualityDirection({ ...args, bboxStyle: bbox }, mode))
+  parts.push(qualityDirection({ ...args, bboxStyle: bbox || Boolean(lock) }, mode))
   if (args.familyKind === 'tag+NL') {
     parts.push('【positive 形态验收】必须用英文。第一行写逗号分隔的基础标签；真换行后写 2–3 句完整英文自然语言，保留动作、外观、环境和光影。不得只写标签，不得将中文需求照抄成标签。notes 可以中文。')
   } else if (args.familyKind === 'NL') {
     parts.push('【positive 形态验收】使用完整英文画面描述句子，不用标签列表；notes 可以中文。')
   } else if (args.familyKind === 'NL+layout') {
-    if (bbox) {
+    if (lock) {
+      parts.push(layoutLockInstruction(lock))
+    } else if (bbox) {
       parts.push(bboxInstruction(args.targetSize))
     } else if (mode === 'reverse' && !args.allowLayout) {
       parts.push('【positive 形态验收】本次只输出普通英文画面描述（2–4 个职责清晰的自然段，在 JSON 的 positive 字符串内直接写入 \\n\\n 空行分隔，不加段标题、序号或列表符）；严禁输出 Layout JSON（不要写 width/height/bbox_coord_space/items）或 [bbox:x1,y1,x2,y2] 区域段，不用标签列表；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
@@ -808,7 +824,7 @@ export function buildUser(args, mode) {
   if (args.formatRepair) parts.push(asString(args.formatRepair))
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
     + 'positive 字段放最终提示词正文（按目标模型族的形态：'
-    + (bbox ? 'MOSS Layout 草稿对象，使用 abs / xyxy 像素框' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
+    + (lock ? '原 Layout 对象，只更新文字' : bbox ? 'MOSS Layout 草稿对象，使用 abs / xyxy 像素框' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
     + 'params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
   return parts.join('\n\n')
 }

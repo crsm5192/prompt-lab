@@ -669,6 +669,11 @@ export async function apply(ctx) {
           type: 'string',
           description: 'Requested revision for mode="iterate".',
         },
+        lockLayout: { type: 'boolean', description: 'Keep MOSS Layout geometry when iterating (default for Layout input). Set false to allow repositioning.' },
+        params: {
+          type: 'object', description: 'Original canvas when iterating a compact MOSS Layout without dimensions.',
+          properties: { size: { type: 'string', description: 'Original WIDTHxHEIGHT in pixels.' } }, additionalProperties: false,
+        },
         composition: {
           type: 'string',
           description: 'Optional composition preset (e.g. auto, preserve, framed_depth, negative_space).',

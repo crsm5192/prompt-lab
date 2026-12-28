@@ -1472,6 +1472,77 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
   } finally { await f.close() }
 })
 
+test('MOSS iterate locks original geometry for text and image feedback, fails closed and allows opt-out', async () => {
+  const f = await fixture()
+  try {
+    const original = { width: 1536, height: 864, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A cafe.', canvas: 'single' }, items: [
+        { label: 'character', caption: 'A reader.', bbox: [600, 90, 1120, 820] },
+        { label: 'text', caption: 'A menu.', text: 'Tea', bbox: [80, 100, 360, 400] },
+      ] }
+    const moved = { bbox_coord_space: 'abs_centralized', bbox_format: 'yxyx',
+      summary: { caption: 'A cafe at dusk.', canvas: 'collage' }, items: [
+        { label: 'character', caption: 'A reader in blue.', bbox: [-336, -176, 336, 384] },
+        { label: 'text', caption: 'A menu.', text: '茶', bbox: [-464, -400, 144, 128] },
+      ] }
+    const api = (override = {}) => f.api('/api/compose', { family: 'moss', mode: 'iterate', positive: JSON.stringify(original),
+      feedback: 'Change the shirt to blue, set the scene at dusk and translate the sign.', ...override })
+    const reply = { positive: moved, params: { size: '1024x1024' } }
+    f.state.replies.push(reply)
+    const first = await api()
+    assert.equal(first.status, 200)
+    assert.equal(first.body.layoutLocked, true)
+    assert.equal(first.body.quality.repairAttempts, 0)
+    assert.equal(first.body.params.size, '1536x864')
+    assert.deepEqual(first.body.layout, { width: 1536, height: 864 })
+    const result = JSON.parse(first.body.positive)
+    assert.equal(result.summary.canvas, 'single')
+    assert.equal(result.summary.caption, moved.summary.caption)
+    assert.deepEqual(result.items, [{ ...moved.items[0], bbox: [-342, -168, 388, 352] }, { ...moved.items[1], bbox: [-332, -688, -32, -408] }])
+    const [system, user] = f.state.requests.at(-1).messages
+    for (const message of [system, user]) {
+      assert.match(message.content, /保持 Layout 几何/)
+      assert.match(message.content, /sourceIndex、label、bbox/)
+      assert.doesNotMatch(message.content, /只写草稿|单行草稿|放大框或重排/)
+    }
+    assert.match(user.content, /"sourceIndex":1/)
+    const compact = { positive: first.body.positive, params: { size: first.body.params.size } }
+    f.state.replies.push({ positive: { ...moved, items: [moved.items[0]] } }, reply)
+    const fixed = await api({ ...compact, imageAssist: true, imageB64: png(384, 512), vlmModel: 'test-model' })
+    assert.equal(fixed.status, 200)
+    assert.equal(fixed.body.positive, first.body.positive)
+    assert.equal(fixed.body.params.size, '1536x864')
+    assert.equal(fixed.body.quality.repairAttempts, 1)
+    assert.match(f.state.requests.at(-1).messages[1].content.find(part => part.type === 'text').text, /items 数量必须为 2/)
+
+    for (const bad of [{ positive: 'A cafe in the evening.' }, { positive: { ...moved, items: [...moved.items].reverse() } }]) {
+      const before = f.state.chatCalls
+      f.state.replies.push(bad, bad)
+      const failed = await api()
+      assert.equal(failed.status, 502)
+      assert.equal(failed.body.positive, undefined)
+      assert.equal(f.state.chatCalls, before + 2)
+    }
+    const before = f.state.chatCalls
+    for (const invalid of [{ lockLayout: 'false' }, { lockLayout: true, positive: 'Plain prose.' },
+      { positive: JSON.stringify({ ...original, width: 333 }) }, { ...compact, params: { size: '512x512' } }]) {
+      assert.equal((await api(invalid)).status, 400)
+    }
+    assert.equal(f.state.chatCalls, before)
+    f.state.replies.push(reply, reply)
+    const noSize = await api({ positive: first.body.positive })
+    assert.equal(noSize.status, 200)
+    assert.equal(noSize.body.params.size, '')
+    assert.equal(noSize.body.layout, undefined)
+    assert.equal(noSize.body.positive, first.body.positive)
+    const free = await api({ lockLayout: false, feedback: 'Move and resize both boxes.' })
+    assert.equal(free.status, 200)
+    assert.deepEqual(JSON.parse(free.body.positive).items, moved.items)
+    assert.equal(free.body.params.size, '1024x1024')
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /保持 Layout 几何/)
+  } finally { await f.close() }
+})
+
 test('fallbackToWd14=false prevents automatic fallback, but forced WD14 still works', async () => {
   const f = await fixture(false)
   try {
