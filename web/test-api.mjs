@@ -1543,6 +1543,71 @@ test('MOSS iterate locks original geometry for text and image feedback, fails cl
   } finally { await f.close() }
 })
 
+test('MOSS Layout iterate preserves original tags during editing, repair and unlocked movement only', async () => {
+  const f = await fixture()
+  try {
+    const prefix = '(masterpiece:1.20), best quality, highres, @dorop_style_moss, @tnari_style'
+    const draft = { width: 1536, height: 864, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A vase.' }, items: Array.from({ length: 9 }, (_, i) => ({
+        label: 'object', caption: `Blue flower ${i}.`, bbox: [60 + 150 * i, 8, 160 + 150 * i, 750],
+      })) }
+    const add = await f.api('/api/cabinet', { action: 'create', name: 'Stock', mode: 'prefix', text: prefix })
+    f.state.replies.push({ positive: draft })
+    const gen = await f.api('/api/compose', { mode: 'gen', family: 'moss', bboxStyle: true, brief: 'A vase.', cabinetIds: [add.body.items[0].id] })
+    assert.equal(gen.status, 200)
+    const original = JSON.parse(gen.body.positive)
+    assert.equal(original.summary.caption, prefix + ', A vase.')
+    assert.match(f.state.requests.at(-1).messages[0].content, /不要写质量词/)
+    const full = JSON.stringify({ ...original, width: 1536, height: 864 }, null, 2)
+    const api = (override = {}) => f.api('/api/compose', { mode: 'iterate', family: 'moss', positive: full, feedback: '只把花改成红色', ...override })
+    const edited = structuredClone(original)
+    edited.summary.caption = 'A vase of red flowers.'
+    edited.items.forEach((item, i) => Object.assign(item, { sourceIndex: i, caption: `Red flower ${i}.`, bbox: [-10, -10, 10, 10] }))
+    const reply = { positive: edited, notes: ['移除 masterpiece / best quality / highres 等质量词，保留两个触发词。'] }
+    f.state.replies.push(reply)
+    const first = await api()
+    assert.equal(first.status, 200)
+    const output = JSON.parse(first.body.positive)
+    assert.equal(output.summary.caption, prefix + ', A vase of red flowers.')
+    assert.deepEqual(output.items, original.items.map((it, i) => ({ ...it, caption: `Red flower ${i}.` })))
+    assert.equal(first.body.params.size, '1536x864')
+    assert.equal(first.body.quality.repairAttempts, 0)
+    assert.match(first.body.notes[0], /已按原 Layout 校正/)
+    const [sys, usr] = f.state.requests.at(-1).messages
+    for (const msg of [sys, usr]) assert.match(msg.content, /保留 Layout 原标签/)
+    assert.match(usr.content, /@dorop_style_moss, @tnari_style/)
+    assert.doesNotMatch(sys.content, /迭代时不要把 masterpiece|不要写质量词|本项目统一不输出质量词/)
+    assert.match(sys.content, /不要写安全标签/)
+    assert.match(sys.content, /绝对不要输出画师标签/)
+    f.state.replies.push({ positive: 'Bad prose.', notes: ['删除所有触发词'] }, reply)
+    const repaired = await api({ positive: gen.body.positive, params: { size: '1536x864' }, imageAssist: true, imageB64: png(384, 512), vlmModel: 'test-model' })
+    assert.equal(repaired.body.positive, first.body.positive)
+    assert.equal(repaired.body.quality.repairAttempts, 1)
+    assert.match(f.state.requests.at(-1).messages[0].content, /保留 Layout 原标签/)
+    f.state.replies.push(reply)
+    const partial = await api({ feedback: '移除所有质量词，保留两个风格触发词' })
+    assert.equal(JSON.parse(partial.body.positive).summary.caption, '@dorop_style_moss, @tnari_style, A vase of red flowers.')
+    const free = structuredClone(draft)
+    free.items[1].bbox = [1, 1, 120, 300]
+    f.state.replies.push(free)
+    const moved = await api({ lockLayout: false, feedback: 'Move the second box.' })
+    assert.equal(moved.status, 200)
+    assert.equal(moved.body.layoutLocked, undefined)
+    assert.equal(JSON.parse(moved.body.positive).summary.caption, original.summary.caption)
+    assert.deepEqual(JSON.parse(moved.body.positive).items[1].bbox, [-431, -767, -132, -648])
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /保持 Layout 几何/)
+    for (const form of [{ positive: 'masterpiece, A vase.' }, { family: 'anima', positive: full }, { mode: 'refine', source: full }]) {
+      f.state.replies.push({ positive: form.family === 'anima' ? good : 'A vase on the shelf.' })
+      const plain = await api(form)
+      assert.equal(plain.status, 200)
+      assert.doesNotMatch(plain.body.positive, /masterpiece|@tnari_style/)
+      const msg = f.state.requests.at(-1).messages[0].content
+      assert.doesNotMatch(msg, /保留 Layout 原标签/)
+      assert.match(msg, /不要写质量词/)
+    }
+  } finally { await f.close() }
+})
+
 test('fallbackToWd14=false prevents automatic fallback, but forced WD14 still works', async () => {
   const f = await fixture(false)
   try {

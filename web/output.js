@@ -143,7 +143,10 @@ export function compileResultLayout(result, family, opts = {}) {
     throw Object.assign(new Error('Layout 草稿缺少 width/height 或明确的 params.size'), { status: 502 })
   }
   if (layout) {
-    result.positive = layout.positive
+    result.positive = opts.layoutTags ? opts.layoutTags(layout.positive, !!opts.layoutLock) : layout.positive
+    if (result.positive !== layout.positive) {
+      result.notes.unshift('已按原 Layout 校正质量词、风格触发词及权重；模型备注若与此不符，以最终正向为准。')
+    }
     if (bboxStyle && !layout.width) throw new Error('MOSS bbox 需要画布宽高或明确的 params.size 以校验边界')
   }
   if (layout?.width && layout.height) {

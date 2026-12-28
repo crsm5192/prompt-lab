@@ -2,6 +2,7 @@
 // （1536×1024 画布，杯子草稿框 [176,224,800,864] → [-288,-592,352,32]）
 import assert from 'node:assert'
 import { applyLayoutLock, compileLayoutDraft, createLayoutLock, looksLikeLayoutDraft } from './moss-layout.js'
+import { createLayoutTags } from './moss-iteration.js'
 
 let pass = 0, fail = 0
 function t(label, fn) {
@@ -201,6 +202,102 @@ t('几何锁：保护原画布与可选字段，拒绝错误结构或不完整�
   assert.deepStrictEqual(j.items[1].bbox, lock.base.items[1].bbox)
   for (const change of [{ label: 'object' }, { caption: '' }, { text: 1 }, { nested: true }]) {
     assert.throws(() => applyLayoutLock(lock, JSON.stringify({ ...edit, items: [edit.items[0], { ...edit.items[1], ...change }] })))
+  }
+})
+
+const prefix = '(Masterpiece:1.20), best_quality, highres, @dorop_style_moss, (@tnari_style:0.85)'
+const tagged = createLayoutLock(JSON.stringify({ ...draft, summary: { caption: prefix + ', A blue cup.' } }))
+const iterateCaption = (feedback, caption = 'A red cup.', hardNote) => {
+  const edit = structuredClone(tagged.base)
+  edit.summary.caption = caption
+  const fix = createLayoutTags(tagged, feedback, hardNote)
+  return fix ? JSON.parse(fix(JSON.stringify(edit), true)).summary.caption : caption
+}
+
+t('标签保护：缺词、改权重、重复、乱序均恢复原样，原样输入不改标点且多轮幂等', () => {
+  const wanted = prefix + ', A red cup.'
+  for (const caption of ['A red cup.', '@tnari_style, (masterpiece:0.50), highres, highres, A red cup.',
+    '@DOROP_STYLE_MOSS, best quality, A red cup.', wanted]) {
+    const output = iterateCaption('只改杯子颜色', caption)
+    eq(output, wanted)
+    eq(iterateCaption('保持不变', output), output)
+  }
+  const punctuated = prefix + '\nA red cup, on a table.'
+  eq(iterateCaption('只改颜色', punctuated), punctuated)
+  eq(iterateCaption('只改颜色', 'absurdres, A red cup.'), wanted)
+  const source = structuredClone(tagged.base)
+  source.summary.caption = 'masterpiece best quality highres @dorop_style_moss @tnari_style\nA blue cup.'
+  const fix = createLayoutTags(createLayoutLock(JSON.stringify(source)), '只改颜色')
+  source.summary.caption = 'A red cup.'
+  eq(JSON.parse(fix(JSON.stringify(source), true)).summary.caption, 'masterpiece, best quality, highres, @dorop_style_moss, @tnari_style, A red cup.')
+})
+
+t('标签保护：原字段、重复次数及数组位置；不覆盖描述、画内文字或调色板', () => {
+  const data = structuredClone(draft)
+  data.summary.caption = 'A cup rendered with @ink_style.'
+  data.summary.meta = ['illustration', 'score_9', '[very aesthetic:: 1.30]', 'score_9']
+  data.items[0].tags = ['blue', '(absurdres:0.90)', 'highres']
+  data.items[0].caption = '((ultra detailed)), A blue cup.'
+  data.items[1].text = 'masterpiece @shop'
+  const lock = createLayoutLock(JSON.stringify(data))
+  const edit = structuredClone(lock.base)
+  edit.summary = { caption: 'A red cup, highres, on a shelf.', meta: ['photograph', 'score_9'], palette: ['red'] }
+  edit.items[0].caption = 'A red cup.'
+  edit.items[0].tags = ['red', 'absurdres', '@ink_style']
+  edit.items[1].text = 'Grand opening!'
+  const fix = createLayoutTags(lock, '改成红色，并改招牌')
+  const out = JSON.parse(fix(JSON.stringify(edit), true))
+  eq(out.summary.caption, '@ink_style, A red cup, on a shelf.')
+  assert.deepStrictEqual(out.summary.meta, ['photograph', ...data.summary.meta.slice(1)])
+  assert.deepStrictEqual(out.items[0].tags, ['red', ...data.items[0].tags.slice(1)])
+  eq(out.items[0].caption, '((ultra detailed)), A red cup.')
+  eq(out.items[1].text, 'Grand opening!')
+  assert.deepStrictEqual(out.summary.palette, ['red'])
+  eq(fix(JSON.stringify(out), true), JSON.stringify(out))
+})
+
+t('标签保护：不把材质描述、邮箱、画内文字、分级词误当成要恢复的标签', () => {
+  const data = structuredClone(draft)
+  data.summary.caption = 'A high quality fabric, high quality silk and a masterpiece in a gallery. Contact info@example.test.'
+  data.items[0].tags = ['blue', 'safe']
+  data.items[1].text = 'best quality, @ink_style'
+  eq(createLayoutTags(createLayoutLock(JSON.stringify(data)), '只改颜色'), null)
+})
+
+t('标签保护：非目标删除、否定、保留、普通风格变化不授权清词', () => {
+  for (const feedback of ['删除背景，保留质量词', '请不要删除质量词或触发词', '不要把 highres 去掉', '别删 @tnari_style',
+    '不要擅自移除 best quality', '不许删掉触发词', '不要质量词丢失', '不要质量词被移除', '换成水彩风格，触发词不动',
+    'do not remove highres or @tnari_style', "don't delete the quality tags"]) {
+    eq(iterateCaption(feedback), prefix + ', A red cup.', feedback)
+  }
+})
+
+t('标签保护：仅对明确指定的单词、列表、类别或替换放行，支持硬约束', () => {
+  const withoutHighres = prefix.replace('highres, ', '') + ', A red cup.'
+  for (const feedback of ['删除 highres', '把 highres 去掉', 'remove highres', '请去掉“highres”', '移除 highres，masterpiece 保留',
+    '只删除质量词中的 highres', '保留质量词，只删 highres']) eq(iterateCaption(feedback), withoutHighres, feedback)
+  eq(iterateCaption('只改颜色', 'A red cup.', '移除 highres'), withoutHighres)
+  for (const feedback of ['删除所有质量词', '去掉 masterpiece / best quality / highres，保留触发词', 'remove all quality tags', '不要质量词']) {
+    eq(iterateCaption(feedback), '@dorop_style_moss, (@tnari_style:0.85), A red cup.', feedback)
+  }
+  eq(iterateCaption('清除质量词，保留 highres'), 'highres, @dorop_style_moss, (@tnari_style:0.85), A red cup.')
+  eq(iterateCaption('把 highres 和 @tnari_style 都去掉'), '(Masterpiece:1.20), best_quality, @dorop_style_moss, A red cup.')
+  eq(iterateCaption('将 highres 换成 absurdres', 'absurdres, A red cup.'), withoutHighres.replace('A red cup.', 'absurdres, A red cup.'))
+  for (const feedback of ['保留 masterpiece，@tnari_style 替换为 @new_style', 'replace @tnari_style with @new_style']) {
+    eq(iterateCaption(feedback, '@new_style, A red cup.'), '(Masterpiece:1.20), best_quality, highres, @dorop_style_moss, @new_style, A red cup.')
+  }
+})
+
+t('标签保护：改权重不能删词，保留类别例外，区分不要保留和不要移除', () => {
+  for (const feedback of ['把 highres 的权重改成 0.8', 'change the highres weight to 0.8']) {
+    eq(iterateCaption(feedback), prefix + ', A red cup.')
+    eq(iterateCaption(feedback, '(highres:0.8), A red cup.'), prefix.replace('highres', '(highres:0.8)') + ', A red cup.')
+  }
+  for (const feedback of ['除了 highres，其它质量词都删掉', '删除所有质量词，除了 highres', 'remove all quality tags except highres']) {
+    eq(iterateCaption(feedback), 'highres, @dorop_style_moss, (@tnari_style:0.85), A red cup.', feedback)
+  }
+  for (const feedback of ['不要保留 highres', 'highres 不要保留', 'do not keep highres']) {
+    eq(iterateCaption(feedback), prefix.replace('highres, ', '') + ', A red cup.', feedback)
   }
 })
 

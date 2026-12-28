@@ -7,6 +7,7 @@ import { imageMetadata } from './image-meta.js'
 import { qualityDirection } from './art-direction.js'
 import { bboxPlan } from './moss-bbox.js'
 import { createLayoutLock } from './moss-layout.js'
+import { createLayoutTags } from './moss-iteration.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
 import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout } from './output.js'
@@ -194,7 +195,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       }
     }
 
-    const parsed = readReply(r.text, opts.bboxStyle || opts.layoutLock)
+    const parsed = readReply(r.text, opts.bboxStyle || opts.layoutLock || opts.layoutTags)
     const meta = {
       family: payload.family,
       familyLabel: asString(f.label) || payload.family,
@@ -252,7 +253,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     // 能确定性修正的（语序反了、缺 _(series) 后缀）直接改正文，其余写进备注。
     let anchors = []
     // 标签修正不能在结构化结果上做整串替换，否则会改动文字项或触发词。
-    if (!opts.bboxStyle && !opts.layoutLock && payload.verifyAnchors !== false) {
+    if (!opts.bboxStyle && !opts.layoutLock && !opts.layoutTags && payload.verifyAnchors !== false) {
       try {
         const v = await verifyAnchors(deps, {
           character: parsed.characterTag,
@@ -600,12 +601,12 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     // 先编译，再写入 summary.caption；绝不在 JSON 外拼接提示词柜前缀。
     try { if (allowLayout) compileResultLayout(result, family, opts) } catch (e) { throw Object.assign(e, { status: 502 }) }
     // From here on, validate only the compiled target grid, including after adding prefixes.
-    const finalOpts = { ...opts, draftSize: opts.targetSize, layoutLock: null }
+    const finalOpts = { ...opts, draftSize: opts.targetSize, layoutLock: null, layoutTags: null }
     if (family?.kind === 'NL+layout') result.bboxStyle = bboxStyle
     if (prefixes.length && !validateOutput(result.positive, family, result.params, finalOpts).unusable) {
       result.positive = prependEntries(result.positive, prefixes, family)
     }
-    if (prefixes.length || result.layout || result.layoutLocked) result.length = measureLength(result.positive, family, rules)
+    if (prefixes.length || result.layout || result.layoutLocked || opts.layoutTags) result.length = measureLength(result.positive, family, rules)
     if (prefixes.length && !bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
     result.validation = { ...validateOutput(result.positive, family, result.params, finalOpts), retried }
     result.quality = { ...reviewPrompt(result, family, payload), retried, repairAttempts }
@@ -632,13 +633,19 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const family = familyOf(payload.family)
     const bboxStyle = payload.bboxStyle === true
     if (bboxStyle && (mode !== 'gen' || family?.kind !== 'NL+layout')) throw inputError('生成接口的 bboxStyle 仅适用于 MOSS 生成')
-    let layoutLock = null
-    if (mode === 'iterate' && family?.kind === 'NL+layout' && payload.lockLayout !== false) {
-      try { layoutLock = createLayoutLock(payload.positive, payload.params?.size) }
-      catch (e) { throw inputError('原 Layout 无效：' + e.message) }
-      if (!layoutLock && payload.lockLayout === true) throw inputError('保持 Layout 几何需要有效的原 Layout JSON')
+    let source = null
+    if (mode === 'iterate' && family?.kind === 'NL+layout') {
+      try { source = createLayoutLock(payload.positive, payload.params?.size) }
+      catch (e) {
+        // 解锁时仍允许模型重写无效的旧草稿；不从未校验的输入提取标签。
+        if (payload.lockLayout !== false) throw inputError('原 Layout 无效：' + e.message)
+      }
+      if (!source && payload.lockLayout === true) throw inputError('保持 Layout 几何需要有效的原 Layout JSON')
     }
-    const opts = { mode, bboxStyle, layoutLock, ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || wantsLayout(payload) }
+    // 从原请求建立一次，几何开关、图片反馈和后续格式修复都不改变标签保护范围。
+    const layoutLock = payload.lockLayout === false ? null : source
+    const layoutTags = source && createLayoutTags(source, payload.feedback, payload.hardNote)
+    const opts = { mode, bboxStyle, layoutLock, layoutTags, ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || wantsLayout(payload) }
     const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, mode)
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)

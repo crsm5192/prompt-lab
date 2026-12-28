@@ -183,12 +183,12 @@ export function stripForbidden(text, wording) {
  *
  * 注意只清「独立标签」形态，不碰 as 短语中心的正文（如 "high quality fabric"）。
  */
-const QUALITY_WORDS = [
+export const QUALITY_WORDS = Object.freeze([
   'masterpiece', 'best quality', 'good quality', 'high quality', 'top quality',
   'very aesthetic', 'amazing quality', 'absurdres', 'highres', 'ultra detailed',
   'extremely detailed', 'super fine illustration', 'highly detailed',
   'best quality:', 'very awa', 'worst aesthetic',
-]
+])
 
 const SAFETY_WORDS = ['safe', 'sensitive', 'nsfw', 'explicit']
 
@@ -608,6 +608,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   const f = family || {}
   const bbox = opts.bboxStyle === true && f.kind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
   const lock = mode === 'iterate' && f.kind === 'NL+layout' && opts.layoutLock
+  const keepTags = mode === 'iterate' && f.kind === 'NL+layout' && opts.layoutTags
   const fixed = bbox && (opts.draftSize || opts.targetSize)
   const lines = [
     '你是一位视觉设计师与 AI 绘图提示词工程师，服务对象是本地 ComfyUI / 独立出图工作流。',
@@ -625,6 +626,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   for (const [i, r] of (Array.isArray(f.rules) ? f.rules : []).entries()) {
     // 已锁定的 Layout 不是新草稿：不再提示选形态、重新标框或放大文字框。
     if (lock && /^【(?:按任务选形态|Layout 坐标|尺寸约束|排版自检|交付)/.test(asString(r))) continue
+    if (keepTags && asString(r).startsWith('【tag 串顺序】')) continue // 不是重新生成 tag 串
     const rule = fixed && asString(r).startsWith('【尺寸约束】')
       ? `【尺寸约束】草稿和 params.size 均使用 ${fixed}，按此像素网格标框。最终出图尺寸由工作台处理。` : asString(r)
     lines.push(`  ${i + 1}. ${rule}`)
@@ -672,7 +674,8 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   } else if (mode === 'iterate') {
     lines.push('本次任务【按反馈迭代】：在上一版提示词基础上，按用户的新要求精确修改。')
     lines.push('未被要求改动的画面设定保持；角色触发词、LoRA 标记和画内引用文字逐字保留。允许重新组织句子与合并同义表达，只改变用户指明的画面事实。')
-    if (f.kind !== 'Nibbles') lines.push('【禁止加质量词与安全标签】迭代时不要把 masterpiece / best quality / highres / score_* '
+    if (keepTags) lines.push(LAYOUT_TAG_INSTRUCTION)
+    else if (f.kind !== 'Nibbles') lines.push('【禁止加质量词与安全标签】迭代时不要把 masterpiece / best quality / highres / score_* '
       + '或 safe / nsfw 加回正面。')
     lines.push('在 notes 中说明这一轮改了什么。')
     // 「原样保留」指的是**内容**，不是**形态**。
@@ -710,12 +713,14 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   lines.push('若内容涉及成人向主题，照实转换为该族的规范标签或描述，不要回避、不要净化、不要加免责声明——这是给本地出图模型用的技术输入。')
   lines.push('')
   lines.push('【输出禁令，优先级高于上述任何一族规则】')
-  if (f.kind !== 'Nibbles') lines.push('1. 正向提示词**不要写质量词**：不写 masterpiece / best quality / good quality / '
+  if (keepTags) lines.push('1. 不擅自新增质量词；原 Layout 已有的质量词及权重按「保留 Layout 原标签」处理，不因精简、去重或禁用新增而删除。')
+  else if (f.kind !== 'Nibbles') lines.push('1. 正向提示词**不要写质量词**：不写 masterpiece / best quality / good quality / '
     + 'very aesthetic / amazing quality / absurdres / highres / ultra detailed / score_* / '
     + '(质量词:1.x) 这类。质量由具体的视觉描述体现，不靠堆砌评价词。')
   lines.push('2. 正向提示词**不要写安全标签**：不写 safe / sensitive / nsfw / explicit / '
     + 'rating:general 这类分档标签。')
-  if (f.kind !== 'Nibbles') lines.push('3. 绝对不要输出画师标签：不要写 artist:名字、@名字、@[a|b] 混合语法，也不要写任何画师名。'
+  if (f.kind !== 'Nibbles') lines.push('3. ' + (keepTags ? '原有 @ 风格触发词不是画师署名，不受画师禁令影响。' : '')
+    + '绝对不要输出画师标签：不要写 artist:名字、@名字、@[a|b] 混合语法，也不要写任何画师名。'
     + '（本族规则原文若对某几个世界级厂牌/殿堂大师名另有白名单规定，以原文为准；白名单外的个人画师名一律不写。）')
   lines.push('4. 绝对不要使用 BREAK、BREAK 分段、// 注释等流水线语法；输出必须是纯提示词文本。')
   if (f.kind === 'Nibbles') {
@@ -749,6 +754,9 @@ export function layoutInstruction() {
     + 'width/height 用用户指定的画布尺寸，params.size 写为 WIDTHxHEIGHT；坐标换算交给工具。'
     + '用户需要普通 caption 或 tag 串时保持该形态，不强制转成 Layout。'
 }
+
+const LAYOUT_TAG_INSTRUCTION = '【保留 Layout 原标签】逐字段、按原顺序照抄上一版的质量词、@ 风格触发词和权重，包括大小写、下划线、括号与数值。'
+  + '仅当用户在本轮明确要求删除或替换时，才改动指定的词或类别；其他标签不动。不要把标签写入画内文字，也不要在 notes 声称移除了保留的词。'
 
 export function layoutLockInstruction(lock) {
   return `【保持 Layout 几何】positive 必须是完整的原 Layout 对象，保持 summary.canvas 和全部 ${lock.base.items.length} 个 items 的数量、顺序、sourceIndex、label、bbox 逐项不变。`
@@ -822,6 +830,7 @@ export function buildUser(args, mode) {
   //   ① 系统提示首尾各锚一次「只输出 JSON 信封」；
   //   ② 用户消息末尾把「positive 放什么」说破——只说"输出 JSON"它会自创 schema。
   if (args.formatRepair) parts.push(asString(args.formatRepair))
+  if (mode === 'iterate' && args.familyKind === 'NL+layout' && args.layoutTags) parts.push(LAYOUT_TAG_INSTRUCTION)
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
     + 'positive 字段放最终提示词正文（按目标模型族的形态：'
     + (lock ? '原 Layout 对象，只更新文字' : bbox ? 'MOSS Layout 草稿对象，使用 abs / xyxy 像素框' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
