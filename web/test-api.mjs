@@ -1170,11 +1170,14 @@ test('API validates inputs, repairs formats, reloads rules and reports unhealthy
       assert.equal(r.body.validation.retried, true)
       assert.equal(f.state.chatCalls, 2)
     })
-    await t.test('persistent malformed output is marked instead of claimed conformant', async () => {
+    await t.test('persistent malformed output fails closed instead of returning a partial candidate', async () => {
       f.state.replies.push({ positive: '1girl, solo, reading' }, { positive: '1girl, solo, reading' })
+      const before = f.state.chatCalls
       const r = await f.api('/api/compose', { family: 'anima', brief: 'woman reading', verifyAnchors: false })
-      assert.equal(r.body.validation.valid, false)
-      assert.match(r.body.notes[0], /输出格式/)
+      assert.equal(r.status, 502)
+      assert.equal(r.body.positive, undefined)
+      assert.match(r.body.error, /拒绝返回残稿/)
+      assert.equal(f.state.chatCalls - before, 2)
     })
     await t.test('rules saved through API and edited on disk affect subsequent requests', async () => {
       const next = structuredClone(rules); next.families.anima.label = 'Saved label'
@@ -1486,7 +1489,7 @@ test('MOSS iterate locks original geometry for text and image feedback, fails cl
         { label: 'text', caption: 'A menu.', text: '茶', bbox: [-464, -400, 144, 128] },
       ] }
     const api = (override = {}) => f.api('/api/compose', { family: 'moss', mode: 'iterate', positive: JSON.stringify(original),
-      feedback: 'Change the shirt to blue, set the scene at dusk and translate the sign.', ...override })
+      feedback: 'Change the shirt to blue, set the scene at dusk and translate the menu text “Tea” into “茶”.', ...override })
     const reply = { positive: moved, params: { size: '1024x1024' } }
     f.state.replies.push(reply)
     const first = await api()
@@ -1499,6 +1502,12 @@ test('MOSS iterate locks original geometry for text and image feedback, fails cl
     assert.equal(result.summary.canvas, 'single')
     assert.equal(result.summary.caption, moved.summary.caption)
     assert.deepEqual(result.items, [{ ...moved.items[0], bbox: [-342, -168, 388, 352] }, { ...moved.items[1], bbox: [-332, -688, -32, -408] }])
+    const beforeUnmatchedTarget = f.state.chatCalls
+    const unrelatedText = await api({ feedback: 'Change the shirt to blue, set the scene at dusk and translate the sign.' })
+    assert.equal(unrelatedText.status, 400)
+    assert.equal(unrelatedText.body.positive, undefined)
+    assert.match(unrelatedText.body.error, /画内文字项/)
+    assert.equal(f.state.chatCalls - beforeUnmatchedTarget, 0, 'an unmatched sign target must fail before a model call')
     const [system, user] = f.state.requests.at(-1).messages
     for (const message of [system, user]) {
       assert.match(message.content, /保持 Layout 几何/)
@@ -1537,7 +1546,9 @@ test('MOSS iterate locks original geometry for text and image feedback, fails cl
     assert.equal(noSize.body.positive, first.body.positive)
     const free = await api({ lockLayout: false, feedback: 'Move and resize both boxes.' })
     assert.equal(free.status, 200)
-    assert.deepEqual(JSON.parse(free.body.positive).items, moved.items)
+    const geometryOnlyItems = structuredClone(moved.items)
+    geometryOnlyItems[1].text = 'Tea'
+    assert.deepEqual(JSON.parse(free.body.positive).items, geometryOnlyItems)
     assert.equal(free.body.params.size, '1024x1024')
     assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /保持 Layout 几何/)
   } finally { await f.close() }
@@ -1578,7 +1589,7 @@ test('MOSS Layout iterate preserves original tags during editing, repair and unl
     assert.match(usr.content, /@dorop_style_moss, @tnari_style/)
     assert.doesNotMatch(sys.content, /迭代时不要把 masterpiece|不要写质量词|本项目统一不输出质量词/)
     assert.match(sys.content, /不要写安全标签/)
-    assert.match(sys.content, /绝对不要输出画师标签/)
+    assert.match(sys.content, /绝对不要(?:新增|输出)画师标签/)
     f.state.replies.push({ positive: 'Bad prose.', notes: ['删除所有触发词'] }, reply)
     const repaired = await api({ positive: gen.body.positive, params: { size: '1536x864' }, imageAssist: true, imageB64: png(384, 512), vlmModel: 'test-model' })
     assert.equal(repaired.body.positive, first.body.positive)
@@ -1596,11 +1607,28 @@ test('MOSS Layout iterate preserves original tags during editing, repair and unl
     assert.equal(JSON.parse(moved.body.positive).summary.caption, original.summary.caption)
     assert.deepEqual(JSON.parse(moved.body.positive).items[1].bbox, [-431, -767, -132, -648])
     assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /保持 Layout 几何/)
+    const beforeLockedProse = f.state.chatCalls
+    const lockedProse = await api({ feedback: '转换为普通英文描述，不要坐标。' })
+    assert.equal(lockedProse.status, 400)
+    assert.match(lockedProse.body.error, /关闭 Layout 锁定/)
+    assert.equal(f.state.chatCalls, beforeLockedProse, '锁定与 prose 请求冲突应在模型调用前拒绝')
+    const prose = 'A red vase rests beside the window.'
+    f.state.replies.push({ positive: prose })
+    const proseConverted = await api({ lockLayout: false, feedback: '转换为普通英文描述，不要坐标。' })
+    assert.equal(proseConverted.status, 200, proseConverted.body.error)
+    assert.match(proseConverted.body.positive, /@dorop_style_moss, @tnari_style/)
+    assert.match(proseConverted.body.positive, /A red vase rests beside the window\./)
+    assert.doesNotMatch(proseConverted.body.positive, /bbox_coord_space|bbox_format|multi_panel/)
     for (const form of [{ positive: 'masterpiece, A vase.' }, { family: 'anima', positive: full }, { mode: 'refine', source: full }]) {
       f.state.replies.push({ positive: form.family === 'anima' ? good : 'A vase on the shelf.' })
       const plain = await api(form)
       assert.equal(plain.status, 200)
-      assert.doesNotMatch(plain.body.positive, /masterpiece|@tnari_style/)
+      assert.doesNotMatch(plain.body.positive, /masterpiece/)
+      if (form.positive === full || form.source === full) {
+        assert.match(plain.body.positive, /@tnari_style/, 'user-supplied style triggers remain literal outside Layout-iterate mode too')
+      } else {
+        assert.doesNotMatch(plain.body.positive, /@tnari_style/)
+      }
       const msg = f.state.requests.at(-1).messages[0].content
       assert.doesNotMatch(msg, /保留 Layout 原标签/)
       assert.match(msg, /不要写质量词/)
@@ -1633,5 +1661,273 @@ test('server starts with a valid backup when the selected rules file is corrupt'
     assert.equal((await f.api('/api/rules', { rules })).status, 200)
     assert.equal((await f.api('/api/config')).body.rulesWarning, '')
     assert.deepEqual(JSON.parse(readFileSync(f.rulesPath, 'utf8')), rules)
+  } finally { await f.close() }
+})
+
+test('MOSS VLM accepts natural prose, honors organize=false and parses requested root Layout', async () => {
+  const f = await fixture()
+  try {
+    const imageB64 = png(384, 512)
+    const prose = 'A white porcelain lamp lights a small wooden desk. The warm light reveals the grain of the wood.'
+    const before = f.state.chatCalls
+    f.state.replies.push(prose)
+    const direct = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', organize: false, imageB64 })
+    assert.equal(direct.status, 200, direct.body.error)
+    assert.equal(direct.body.llmUsed, false)
+    assert.match(direct.body.positive, /white porcelain lamp/)
+    assert.equal(f.state.chatCalls - before, 1, 'organize=false must not make a text-model call')
+
+    const commaProse = 'A white porcelain lamp, glowing softly, lights a small wooden desk. Warm light falls across the room.'
+    const commaBefore = f.state.chatCalls
+    f.state.replies.push(commaProse)
+    const rawMoss = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', organize: false, imageB64 })
+    assert.equal(rawMoss.status, 200, rawMoss.body.error)
+    assert.equal(rawMoss.body.positive, commaProse, 'organize=false must not discard comma clauses or the opening phrase')
+    assert.equal(f.state.chatCalls - commaBefore, 1)
+    const rawKreaBefore = f.state.chatCalls
+    f.state.replies.push(commaProse)
+    const rawKrea = await f.api('/api/reverse', { family: 'krea2', engine: 'vlm', organize: false, imageB64 })
+    assert.equal(rawKrea.status, 200, rawKrea.body.error)
+    assert.equal(rawKrea.body.positive, commaProse)
+    assert.equal(f.state.chatCalls - rawKreaBefore, 1)
+
+    f.state.replies.push(prose, { positive: prose })
+    const organizedBefore = f.state.chatCalls
+    const organized = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', organize: true, imageB64 })
+    assert.equal(organized.status, 200, organized.body.error)
+    assert.equal(organized.body.llmUsed, true)
+    assert.equal(f.state.chatCalls - organizedBefore, 2)
+
+    const layout = { width: 1024, height: 1024, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A white porcelain lamp lights a small wooden desk.', canvas: 'single' },
+      items: [{ label: 'object', caption: 'A white porcelain lamp.', bbox: [100, 100, 800, 900] }] }
+    f.state.replies.push(layout)
+    const rootLayout = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', note: 'Use Layout JSON for this reverse.', imageB64 })
+    assert.equal(rootLayout.status, 200, rootLayout.body.error)
+    assert.deepEqual(rootLayout.body.layout, { width: 1024, height: 1024 })
+    assert.equal(JSON.parse(rootLayout.body.positive).items[0].label, 'object')
+    assert.equal(rootLayout.body.llmUsed, false)
+  } finally { await f.close() }
+})
+
+test('reverse organize=false literal preservation keeps base exact @ token and strips extended model tokens', async () => {
+  const f = await fixture()
+  try {
+    const imageB64 = png(384, 512)
+    for (const [family, token] of [['moss', '@tnari_style_painter'], ['krea2', '@tnari_style-painter'], ['anima', '@tnari_style.painter']]) {
+      const before = f.state.chatCalls
+      f.state.replies.push(`A white porcelain lamp sits on a wooden desk, ${token}.`)
+      const result = await f.api('/api/reverse', { family, engine: 'vlm', organize: false, base: '@tnari_style', imageB64 })
+      assert.equal(result.status, 200, result.body.error)
+      assert.equal(result.body.llmUsed, false)
+      assert.equal(f.state.chatCalls - before, 1, 'organize=false must not call the text LLM')
+      assert.equal((result.body.positive.match(/@tnari_style\b/g) || []).length, 1, result.body.positive)
+      assert.doesNotMatch(result.body.positive, /@tnari_style[_\-]|@tnari_style\.[A-Za-z0-9_-]/)
+      assert.match(result.body.positive, /A white porcelain lamp sits on a wooden desk\./)
+      assert.match(result.body.notes.join(' '), /organize=false/)
+    }
+    const before = f.state.chatCalls
+    const exactRaw = 'A white porcelain lamp sits on a wooden desk, @tnari_style.'
+    f.state.replies.push(exactRaw)
+    const exact = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', organize: false, base: '@tnari_style', imageB64 })
+    assert.equal(exact.status, 200, exact.body.error)
+    assert.equal(exact.body.positive, exactRaw, 'exact base token with normal punctuation must not be duplicated')
+    assert.equal(f.state.chatCalls - before, 1)
+  } finally { await f.close() }
+})
+
+test('reverse organize=false strips multi-dot @ token extensions and preserves sentence ellipsis', async () => {
+  const f = await fixture()
+  try {
+    const imageB64 = png(384, 512)
+    for (const variant of ['@tnari_style..painter', '@tnari_style...painter', '@tnari_style....painter']) {
+      f.state.replies.push(`A white porcelain lamp sits on a wooden desk, ${variant}.`)
+      const result = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', organize: false, base: '@tnari_style', imageB64 })
+      assert.equal(result.status, 200, result.body.error)
+      assert.equal((result.body.positive.match(/@tnari_style\b/g) || []).length, 1, result.body.positive)
+      assert.doesNotMatch(result.body.positive, /@tnari_style\.+[A-Za-z0-9_-]|\.\.painter/)
+      assert.match(result.body.positive, /A white porcelain lamp sits on a wooden desk\./)
+    }
+    const ellipsisRaw = 'A white porcelain lamp sits on a wooden desk, @tnari_style...'
+    f.state.replies.push(ellipsisRaw)
+    const ellipsis = await f.api('/api/reverse', { family: 'moss', engine: 'vlm', organize: false, base: '@tnari_style', imageB64 })
+    assert.equal(ellipsis.status, 200, ellipsis.body.error)
+    assert.equal(ellipsis.body.positive, ellipsisRaw, 'sentence ellipsis must keep exact token and punctuation')
+  } finally { await f.close() }
+})
+
+test('reverse format-repair preserves literal tokens through the second LLM organize pass', async () => {
+  const f = await fixture()
+  try {
+    const imageB64 = png(384, 512)
+    const before = f.state.chatCalls
+    f.state.replies.push(
+      '1girl, solo, white shirt\nA woman stands beside a window.',
+      { positive: '1girl, solo, white shirt' },
+      { positive: good },
+    )
+    const result = await f.api('/api/reverse', { family: 'anima', engine: 'vlm', organize: true, imageB64,
+      hardNote: '必须保留风格触发词 @tnari_style' })
+    assert.equal(result.status, 200, result.body.error)
+    assert.equal(f.state.chatCalls - before, 3)
+    assert.match(result.body.positive, /@tnari_style/)
+    assert.equal(result.body.llmUsed, true)
+    assert.match(f.state.requests.at(-1).messages[0].content, /本次仅允许并必须逐字保留用户原有触发词：@tnari_style/)
+  } finally { await f.close() }
+})
+
+test('compose preserves user base literals without allowing new artist tags or dropping family rules', async () => {
+  const f = await fixture()
+  try {
+    const literals = '@tnari_style, my_oc, <lora:my_style:0.8>, (blue_hair:1.5), "COFFEE BREAK // DAY"'
+    const positive = 'A small blue vase rests on a wooden table. A paper sign reads "COFFEE BREAK // DAY".'
+    f.state.replies.push({ positive: positive + ' @model_artist' })
+    const result = await f.api('/api/compose', { family: 'moss', mode: 'gen', brief: 'A vase beside a sign.', base: literals, verifyAnchors: false })
+    assert.equal(result.status, 200, result.body.error)
+    for (const token of ['@tnari_style', 'my_oc', '<lora:my_style:0.8>', '(blue_hair:1.5)', '"COFFEE BREAK // DAY"']) {
+      assert.ok(result.body.positive.includes(token), token + ' was not preserved')
+    }
+    assert.doesNotMatch(result.body.positive, /@model_artist/)
+    const [system, user] = f.state.requests.at(-1).messages
+    assert.match(system.content, /本次仅允许并必须逐字保留用户原有触发词[：:]\s*@tnari_style/)
+    assert.match(user.content, /用户字面片段/)
+  } finally { await f.close() }
+})
+
+test('literal preservation respects negation, exact @ boundaries, LoRA and authorized weight changes', async () => {
+  const f = await fixture()
+  try {
+    f.state.replies.push({ positive: 'A vase rests on a table with @tnari_style_painter, (blue hair:1.2), and <lora:my_style:0.6>.' })
+    const preserved = await f.api('/api/compose', { family: 'moss', mode: 'gen', brief: 'A vase on a table.',
+      base: '@tnari_style, (blue_hair:1.5), <lora:my_style:0.8>', verifyAnchors: false })
+    assert.equal(preserved.status, 200, preserved.body.error)
+    assert.match(preserved.body.positive, /@tnari_style(?:,|\s|$)/)
+    assert.doesNotMatch(preserved.body.positive, /@tnari_style_painter/)
+    assert.match(preserved.body.positive, /\(blue_hair:1\.5\)/)
+    assert.match(preserved.body.positive, /<lora:my_style:0\.8>/)
+    assert.doesNotMatch(preserved.body.positive, /(?:blue hair|blue_hair):1\.2|<lora:my_style:0\.6>|,,/)
+
+    f.state.replies.push({ positive: 'A vase rests on a table with @tnari_style-painter, @tnari_style.painter, @tnari_style..painter, @tnari_style...painter, plus @tnari_style.' })
+    const punctuated = await f.api('/api/compose', { family: 'moss', mode: 'gen', brief: 'A vase on a table.',
+      base: '@tnari_style', verifyAnchors: false })
+    assert.equal(punctuated.status, 200, punctuated.body.error)
+    assert.doesNotMatch(punctuated.body.positive, /@tnari_style-painter|@tnari_style\.+painter|\.\.painter/)
+    assert.equal((punctuated.body.positive.match(/@tnari_style\b/g) || []).length, 1, punctuated.body.positive)
+    assert.match(punctuated.body.positive, /@tnari_style\./)
+
+    f.state.replies.push({ positive: '@new_style, A white vase rests on a shelf.' })
+    const before = f.state.chatCalls
+    const negated = await f.api('/api/compose', { family: 'moss', mode: 'gen', brief: 'A white vase on a shelf.',
+      note: '不要新增 @new_style 触发词', verifyAnchors: false })
+    assert.equal(negated.status, 200, negated.body.error)
+    assert.doesNotMatch(negated.body.positive, /@new_style/)
+    assert.doesNotMatch(f.state.requests.at(-1).messages[0].content, /必须逐字保留用户原有触发词：@new_style/)
+    assert.equal(f.state.chatCalls, before + 1)
+
+    f.state.replies.push({ positive: 'A shop sign reads OPEN. A lamp glows on the table.' })
+    const quoted = await f.api('/api/compose', { family: 'moss', mode: 'gen', brief: 'A shop sign and a lamp.',
+      note: 'The sign text must read "OPEN".', verifyAnchors: false })
+    assert.equal(quoted.status, 200, quoted.body.error)
+    assert.match(quoted.body.positive, /"OPEN"/)
+
+    f.state.replies.push({ positive: 'A vase with (blue_hair:0.3) rests on a wooden table.' })
+    const weight = await f.api('/api/compose', { family: 'moss', mode: 'gen', brief: 'A vase on a table.',
+      base: '(blue_hair:1.5)', note: '将 (blue_hair:1.5) 权重改为 0.3。', verifyAnchors: false })
+    assert.equal(weight.status, 200, weight.body.error)
+    assert.match(weight.body.positive, /blue_hair:0\.3/)
+    assert.doesNotMatch(weight.body.positive, /blue_hair:1\.5/)
+  } finally { await f.close() }
+})
+
+test('web iteration caps budget repairs at eight and returns the shortest complete candidate with warning', async () => {
+  const f = await fixture()
+  try {
+    const first = '1girl, solo, blue dress\nThe woman stands beside a window with ' + 'soft '.repeat(250) + 'light on her blue dress. A sign reads "Keep this exact text".'
+    const longer = first + ' Additional ' + 'soft '.repeat(60) + 'details remain visible.'
+    const before = f.state.chatCalls
+    f.state.replies.push({ positive: first }, ...Array.from({ length: 8 }, () => ({ positive: longer })))
+    const result = await f.api('/api/compose', { family: 'anima', mode: 'iterate', positive: first, feedback: 'Only soften the window light.', verifyAnchors: false })
+    assert.equal(result.status, 200, result.body.error)
+    assert.equal(f.state.chatCalls - before, 9, 'one initial call plus at most eight repairs')
+    assert.equal(result.body.quality.repairAttempts, 8)
+    assert.equal(result.body.positive, first)
+    assert.equal(result.body.quality.budget.exceeded, true)
+    assert.match(result.body.notes.join(' '), /8 次自动修复上限/)
+    assert.match(result.body.positive, /Keep this exact text/)
+    assert.ok(result.body.positive.length < longer.length)
+  } finally { await f.close() }
+})
+
+test('iteration never replaces a complete candidate with a shorter invalid or empty repair', async () => {
+  for (const replies of [
+    first => [{ positive: first }, ...Array.from({ length: 8 }, () => ({ positive: 'lamp' }))],
+    first => [{ positive: first }, ...Array.from({ length: 7 }, () => ({ positive: first })), { positive: '' }],
+  ]) {
+    const f = await fixture()
+    try {
+      const first = '1girl, solo, blue dress\nThe woman stands beside a window with ' + 'soft '.repeat(250)
+        + 'light on her blue dress. A sign reads "Keep this exact text".'
+      const before = f.state.chatCalls
+      f.state.replies.push(...replies(first))
+      const result = await f.api('/api/compose', { family: 'anima', mode: 'iterate', positive: first,
+        feedback: 'Only soften the window light.', verifyAnchors: false })
+      assert.equal(result.status, 200, result.body.error)
+      assert.equal(f.state.chatCalls - before, 9)
+      assert.equal(result.body.quality.repairAttempts, 8)
+      assert.equal(result.body.positive, first)
+      assert.match(result.body.notes.join(' '), /8 次自动修复上限/)
+    } finally { await f.close() }
+  }
+})
+
+test('iteration fails closed when eight repairs yield no structurally complete candidate', async () => {
+  const f = await fixture()
+  try {
+    const before = f.state.chatCalls
+    f.state.replies.push(...Array.from({ length: 9 }, () => ({ positive: 'lamp' })))
+    const result = await f.api('/api/compose', { family: 'anima', mode: 'iterate', positive: 'lamp',
+      feedback: 'Only soften the window light.', verifyAnchors: false })
+    assert.equal(result.status, 502)
+    assert.match(result.body.error, /拒绝返回残稿/)
+    assert.equal(f.state.chatCalls - before, 9)
+  } finally { await f.close() }
+})
+
+test('model parameters fall back by family, drop unknown keys and preserve Layout dimensions', async () => {
+  const f = await fixture()
+  try {
+    const positive = '1girl, solo, blue hair, green eyes'
+    f.state.replies.push({ positive, params: { steps: -7, cfg: 'n/a', sampler: { name: 'Euler' }, size: '0x13', unrelated: 1 } })
+    const result = await f.api('/api/compose', { family: 'noobai', brief: 'A portrait of a woman.', verifyAnchors: false })
+    assert.equal(result.status, 200, result.body.error)
+    assert.deepEqual(result.body.params, rules.families.noobai.params)
+    assert.match(result.body.notes.join(' '), /unrelated/)
+    assert.match(result.body.notes.join(' '), /steps、cfg、sampler、size/)
+
+    const layout = { width: 1024, height: 1024, bbox_coord_space: 'abs', bbox_format: 'xyxy',
+      summary: { caption: 'A blue vase.', canvas: 'single' },
+      items: [{ label: 'object', caption: 'A blue vase.', bbox: [100, 100, 800, 900] }] }
+    f.state.replies.push({ positive: layout, params: { size: { width: 320, height: 320 }, shift: -42, unknown: true } })
+    const laid = await f.api('/api/compose', { family: 'moss', brief: 'A blue vase.', bboxStyle: true, verifyAnchors: false })
+    assert.equal(laid.status, 200, laid.body.error)
+    assert.equal(laid.body.params.size, '1024x1024', 'compiled Layout dimensions override invalid model size')
+    assert.equal(laid.body.params.shift, rules.families.moss.params.shift)
+    assert.equal(Object.hasOwn(laid.body.params, 'unknown'), false)
+    assert.match(laid.body.notes.join(' '), /shift/)
+  } finally { await f.close() }
+})
+
+test('parameter fallback notes survive a later format-repair response', async () => {
+  const f = await fixture()
+  try {
+    f.state.replies.push(
+      { positive: '1girl, solo, white shirt', params: { steps: -7, unrelated: 1 } },
+      { positive: good, params: { steps: '42' } },
+    )
+    const result = await f.api('/api/compose', { family: 'anima', brief: 'A woman reading beside a window.', verifyAnchors: false })
+    assert.equal(result.status, 200, result.body.error)
+    assert.equal(result.body.params.steps, '42')
+    assert.match(result.body.notes.join(' '), /已忽略模型返回的未知参数键：unrelated/)
+    assert.match(result.body.notes.join(' '), /模型参数 .*steps.*无效，已回退到当前模型族默认推荐值/)
   } finally { await f.close() }
 })

@@ -56,6 +56,11 @@ function Composer({ ui }) {
     ['repeat_rhythm', '重复阵列', 'Repeat rhythm'],
     ['horizontal_bands', '横向层带', 'Horizontal bands'],
   ]
+  const ART_INTENSITIES = [
+    ['base', '保守', 'Conservative'],
+    ['balanced', '平衡（默认）', 'Balanced (default)'],
+    ['emphasis', '强调', 'Emphasis'],
+  ]
   const AZIMUTHS = [0, 45, 90, 135, 180, 225, 270, 315]
   const EFFORTS = [
     ['auto', '模型默认', 'Model default'],
@@ -102,6 +107,7 @@ function Composer({ ui }) {
   const isNibbles = !!(famMeta && (famMeta.kind === 'Nibbles' || famMeta.id === 'nibbles' || famMeta.id === 'noob2'))
   const activeTab = ['gen', 'reverse', 'refine', 'iterate'].includes(tab) ? tab : 'gen'
   const composition = d.composition || 'auto'
+  const artIntensity = ART_INTENSITIES.some((a) => a[0] === d.artIntensity) ? d.artIntensity : 'balanced'
   const hardNote = d.hardNote || ''
   const wd14Ready = !!(cfg.services && cfg.services.wd14 && cfg.services.wd14.enabled)
 
@@ -156,25 +162,42 @@ function Composer({ ui }) {
     return out
   }
 
-  // 提示词柜勾选（有序）与每条用法（blend / prefix）；与 Library 面板共用 blendIds / blendModes
+  // 各工作模式保留独立的有序选中集与用法（blend / prefix）。
   const cabList = Array.isArray(items) ? items.filter((e) => e && typeof e === 'object') : []
   const rawCabIds = Array.isArray(d.blendIds) ? d.blendIds : []
   const cabIds = rawCabIds.filter((id) => cabList.some((e) => e.id === id))
+  const rawIterCabIds = Array.isArray(d.iterateCabinetIds) ? d.iterateCabinetIds : []
+  const iterCabIds = rawIterCabIds.filter((id) => cabList.some((e) => e.id === id))
   const cabModes = d.blendModes && typeof d.blendModes === 'object' ? d.blendModes : {}
+  const iterCabModes = d.iterateCabinetModes && typeof d.iterateCabinetModes === 'object' ? d.iterateCabinetModes : {}
   const cabModeOf = (entry) => {
     const m = (entry && cabModes[entry.id]) || (entry && entry.mode)
     return m === 'prefix' ? 'prefix' : 'blend'
   }
-  const cabinetSelection = () => cabIds.map((id) => {
+  const iterCabModeOf = (entry) => {
+    const m = (entry && iterCabModes[entry.id]) || (entry && entry.mode)
+    return m === 'prefix' ? 'prefix' : 'blend'
+  }
+  const cabinetSelectionFor = (ids, modeMap = cabModes) => ids.map((id) => {
     const entry = cabList.find((e) => e.id === id)
-    return { id, mode: cabModeOf(entry || { id }) }
+    const m = modeMap[id] || (entry && entry.mode)
+    return { id, mode: m === 'prefix' ? 'prefix' : 'blend' }
   })
+  const cabinetSelection = () => cabinetSelectionFor(cabIds)
   const toggleCab = (entry, checked) => {
     const next = cabIds.filter((id) => id !== entry.id)
     if (checked) next.push(entry.id)
     const nextModes = Object.assign({}, cabModes)
     if (checked) nextModes[entry.id] = cabModeOf(entry)
     setDraft({ blendIds: next, blendModes: nextModes })
+  }
+  const toggleIterCab = (entry, checked) => {
+    const next = iterCabIds.filter((id) => id !== entry.id)
+    if (checked) next.push(entry.id)
+    setDraft({ iterateCabinetIds: next })
+  }
+  const setIterCabMode = (entry, value) => {
+    setDraft({ iterateCabinetModes: Object.assign({}, iterCabModes, { [entry.id]: value === 'prefix' ? 'prefix' : 'blend' }) })
   }
   const setCabMode = (entry, value) => {
     setDraft({ blendModes: Object.assign({}, cabModes, { [entry.id]: value === 'prefix' ? 'prefix' : 'blend' }) })
@@ -463,6 +486,7 @@ function Composer({ ui }) {
       base: d.base || '',
       ...(bboxOn ? { bboxStyle: true } : {}),
       composition,
+      artIntensity,
       hardNote,
       cabinetSelection: cabinetSelection(),
     }, modelOptions())
@@ -485,6 +509,7 @@ function Composer({ ui }) {
       source: d.positive || '',
       base: d.refBase || '',
       composition,
+      artIntensity,
       hardNote,
       cabinetSelection: cabinetSelection(),
     }, modelOptions()), signal)
@@ -499,7 +524,9 @@ function Composer({ ui }) {
       family,
       positive: d.positive || '',
       feedback: d.feedback || '',
+      artIntensity,
       hardNote,
+      ...(iterCabIds.length ? { cabinetSelection: cabinetSelectionFor(iterCabIds, iterCabModes) } : {}),
     }, modelOptions(), canvasApi()?.iterationOptions(iterLayout, iterLocked))
     if (d.imageAssist) {
       if (!iterImg || !iterImg.b64) throw new Error(t('请先在迭代页选择本轮图片，再启用图片辅助迭代', 'Select an iteration image before enabling image-assisted iteration'))
@@ -519,6 +546,7 @@ function Composer({ ui }) {
     const payload = Object.assign({
       family,
       organize: d.organize !== false,
+      artIntensity,
       hardNote,
       engine,
       cabinetSelection: cabinetSelection(),
@@ -608,13 +636,65 @@ function Composer({ ui }) {
         disabled: isBusy || (activeTab !== 'gen' && activeTab !== 'refine'),
         onChange: (e) => setDraft({ composition: e.target.value }),
       }, COMPOSITIONS.map(([value, zh, en]) => h('option', { key: value, value }, t(zh, en))))),
+    isMoss ? h('div', { className: 'pl-field' },
+      h('label', null, t('艺术强度', 'Art intensity')),
+      h('select', {
+        value: artIntensity,
+        disabled: isBusy,
+        onChange: (e) => setDraft({ artIntensity: e.target.value }),
+      }, ART_INTENSITIES.map(([value, zh, en]) => h('option', { key: value, value }, t(zh, en))))) : null,
     h('div', { className: 'pl-muted' }, t(
       '生成与润色按题材设计焦点、光色和材质。明确的动作、机位与画幅优先；反推保留原图，迭代按反馈修改。',
       'Generation and refinement design focus, light, color and materials for the subject. Explicit action, camera and aspect ratio take priority; reverse keeps the original image, and iteration follows the feedback.')))
 
   // ── 渲染：提示词柜选择 ──────────────────────────────────────────────────
   const renderCabinetCard = () => {
-    if (activeTab === 'iterate') return null
+    if (activeTab === 'iterate') {
+      const rows = cabList.map((entry) => {
+        const order = iterCabIds.indexOf(entry.id)
+        const checked = order >= 0
+        const mode = iterCabModeOf(entry)
+        return h('div', { key: 'iter-cab-' + entry.id, className: 'pl-row' },
+          h('label', { className: 'pl-check', title: entry.text ? String(entry.text) : '' },
+            h('input', {
+              type: 'checkbox',
+              checked,
+              disabled: isBusy,
+              onChange: (e) => toggleIterCab(entry, e.target.checked),
+            }),
+            ' ',
+            (checked ? (order + 1) + '. ' : '') + String(entry.name || entry.id)),
+          checked ? h('div', { className: 'pl-row' },
+            h('button', {
+              type: 'button', className: mode === 'blend' ? 'pl-primary' : undefined,
+              'aria-pressed': mode === 'blend', disabled: isBusy,
+              onClick: () => setIterCabMode(entry, 'blend'),
+            }, t('融合', 'Blend')),
+            h('button', {
+              type: 'button', className: mode === 'prefix' ? 'pl-primary' : undefined,
+              'aria-pressed': mode === 'prefix', disabled: isBusy,
+              onClick: () => setIterCabMode(entry, 'prefix'),
+            }, t('前置', 'Prefix')))
+            : null)
+      })
+      return h('div', { className: 'pl-card pl-stack' },
+        h('div', { className: 'pl-row' },
+          h('h3', null, t('本轮迭代素材', 'Iteration materials')),
+          h('button', {
+            type: 'button', className: 'pl-small', disabled: isBusy,
+            onClick: () => { if (typeof go === 'function') go('vault') },
+          }, t('管理提示词柜', 'Manage cabinet'))),
+        h('div', { className: 'pl-muted' }, t(
+          '默认不使用提示词柜；仅勾选的条目会按勾选顺序用于本轮迭代。融合/前置设置与生成、润色分开保存。',
+          'The prompt cabinet is off by default; only checked entries are used in this iteration, in the order checked. Blend/prefix settings are saved separately from generation and refinement.')),
+        cabList.length
+          ? h('div', { className: 'pl-stack pl-scroll' }, rows)
+          : (cabinetLoading
+            ? h('div', { className: 'pl-muted' }, t('正在加载提示词柜…', 'Loading prompt cabinet…'))
+            : (cabinetError
+              ? h('div', { className: 'pl-warn' }, t('提示词柜读取失败：', 'Failed to load prompt cabinet: ') + cabinetError)
+              : h('div', { className: 'pl-muted' }, t('还没有条目，可点右上角「管理提示词柜」添加。', 'No entries yet. Click "Manage cabinet" above to add some.')))))
+    }
     const selectedBar = cabIds.length
       ? h('div', { className: 'pl-sel-bar', role: 'region', 'aria-label': t('已选条目顺序', 'Selected entry order') },
         h('span', { className: 'pl-muted' }, t('已选顺序：', 'Order: ')),

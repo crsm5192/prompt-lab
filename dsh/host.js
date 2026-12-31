@@ -36,6 +36,26 @@ function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+/**
+ * 解析 VLM 生效配置（与 web/server.js 的 resolveVlmSettings 对齐）。
+ * 共用文本服务时继承 text 的连接与模型列表，同时保留 VLM 自己的 tlsMode、
+ * 默认模型优先、reasoningEffort、timeoutSeconds；独立模式使用 VLM 自己的连接。
+ * forceShared 供 vlm/models 预览使用：尚未保存的“共用”选择也必须走文本服务。
+ */
+export function resolveVlmConnection(own, text, { forceShared = false } = {}) {
+  if (!forceShared && !own.useTextService) {
+    return { ...own, userAgentMode: text.userAgentMode }
+  }
+  return {
+    ...text,
+    useTextService: true,
+    defaultModel: own.defaultModel || text.defaultModel,
+    reasoningEffort: own.reasoningEffort,
+    timeoutSeconds: own.timeoutSeconds,
+    tlsMode: own.tlsMode,
+  }
+}
+
 // rc.4 在重新打开 domain 时逐条调用 valueSchema.parse。这里不依赖宿主
 // node_modules 的提升结构；具体业务字段仍由各 store 校验（包括规则备份恢复）。
 function parseStateRecord(raw) {
@@ -248,23 +268,12 @@ export async function apply(ctx) {
     const online = svc.online === true
     const { settings, vlmSettings } = await createModelSettings(table, ctx.credentials, online)
 
-    const resolveVlm = () => {
-      const own = vlmSettings.resolve()
-      if (!own.useTextService) return own
-      const text = settings.resolve()
-      return {
-        ...own,
-        baseURL: text.baseURL,
-        apiKey: text.apiKey,
-        apiKeyEnv: text.apiKeyEnv,
-        userAgentMode: text.userAgentMode,
-        tlsMode: text.tlsMode,
-        models: own.models.length ? own.models : text.models,
-      }
-    }
+    const resolveVlm = () => resolveVlmConnection(vlmSettings.resolve(), settings.resolve())
+    const resolveSharedVlm = () => resolveVlmConnection(vlmSettings.resolve(), settings.resolve(), { forceShared: true })
 
     const llm = createLLM(() => settings.resolve())
     const vlm = createLLM(resolveVlm)
+    const sharedVlm = createLLM(resolveSharedVlm)
     const independentVlm = createLLM(() => vlmSettings.resolve())
 
     const wd14Url = effectiveServiceURL(svc.wd14, online)
@@ -334,6 +343,7 @@ export async function apply(ctx) {
       resolveVlm,
       llm,
       vlm,
+      sharedVlm,
       independentVlm,
       runtimeConfig,
       activeRules,
@@ -417,7 +427,7 @@ export async function apply(ctx) {
       const useTextService = input.useTextService ?? env.vlmSettings.resolve().useTextService
       if (typeof useTextService !== 'boolean') throw inputError('请选择 VLM 服务连接方式')
       const tlsMode = input.tlsMode === undefined ? undefined : validateTlsMode(input.tlsMode)
-      const client = useTextService ? env.vlm : env.independentVlm
+      const client = useTextService ? env.sharedVlm : env.independentVlm
       const baseURL = useTextService
         ? undefined
         : (input.baseURL === undefined ? undefined : checkedURL(input.baseURL, env.online))

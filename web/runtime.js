@@ -8,11 +8,13 @@ import { qualityDirection } from './art-direction.js'
 import { bboxPlan } from './moss-bbox.js'
 import { createLayoutLock } from './moss-layout.js'
 import { createLayoutTags } from './moss-iteration.js'
+import { cleanMossCaption, planMossCaption, reviewMossCaption } from './moss-fidelity.js'
 import { assembleNibbles, convertNai, nibblesCheck } from './nibbles.js'
 import { reviewPrompt } from './prompt-quality.js'
-import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout } from './output.js'
+import { buildPromptPlan } from './prompt-plan.js'
+import { validateTask, validateOutput, repairInstruction, compileResultLayout, inputError, wantsLayout, wantsPlainDescription, normalizeParams } from './output.js'
 import {
-  asString, buildSystem, buildUser, extractJson, salvageField, fieldText,
+  asString, buildSystem, buildUser, extractJson, salvageField, fieldText, QUALITY_WORDS,
   cameraPrompt, cameraFromPrompt as cameraFromPromptText, finalizeText, measureLength,
   wd14ToPrompt, styleFor,
 } from './engine.js'
@@ -120,6 +122,224 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     return (index < 0 ? text : text.slice(0, index)).trim()
   }
 
+  const quotedLiteral = /"(?:\\.|[^"\\])*"|“[^”]*”|‘[^’]*’/g
+  const loraLiteral = /<lora:[^>\r\n]+>/gi
+  const weightedLiteral = /\(\(?\s*[@A-Za-z0-9_.\-/]+\s*:{1,2}\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*\)?\)?|\[[^\]\r\n]+::\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)\]/g
+  const underscoredLiteral = /(?<![A-Za-z0-9_@])[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+(?![A-Za-z0-9_])/g
+  const atLiteral = /@[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*/g
+
+  function isQualityLiteral(value) {
+    const bare = String(value).replace(/^\(+|\)+$/g, '').replace(/:{1,2}[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/, '').trim()
+    const normalized = bare.toLowerCase().replace(/[_-]+/g, ' ')
+    return QUALITY_WORDS.some(word => word.toLowerCase() === normalized) || /^score_\d+(?:_\w+)?$/i.test(bare)
+  }
+
+  function collectPromptLiterals(payload, mode, family, layoutTags = null) {
+    const fields = mode === 'gen' ? ['brief', 'base', 'note', 'hardNote']
+      : mode === 'refine' ? ['source', 'base', 'note', 'hardNote']
+        : mode === 'iterate' ? ['positive', 'feedback', 'hardNote']
+          : ['base', 'note', 'hardNote']
+    const values = []
+    const protectedTextValues = []
+    const layoutFields = value => {
+      try {
+        const parsed = JSON.parse(value)
+        if (!parsed?.summary || !Array.isArray(parsed.items)) return null
+        const visible = []
+        const addString = item => {
+          if (typeof item === 'string' && item) visible.push(item)
+          else if (Array.isArray(item)) for (const entry of item) addString(entry)
+        }
+        addString(parsed.summary.caption)
+        addString(parsed.summary.meta)
+        addString(parsed.summary.palette)
+        for (const item of parsed.items) {
+          addString(item?.caption)
+          addString(item?.tags)
+          addString(item?.palette)
+        }
+        return { visible, textValues: parsed.items.map(item => item?.text).filter(value => typeof value === 'string' && value) }
+      } catch { return null }
+    }
+    for (const key of fields) {
+      const value = asString(payload[key])
+      if (!value) continue
+      const structured = family?.kind === 'NL+layout' && ['positive', 'source', 'base'].includes(key)
+        ? layoutFields(value) : null
+      if (!structured) {
+        values.push(value)
+        continue
+      }
+      // Layout schema, enum values and coordinates are not user prompt literals.
+      values.push(...structured.visible)
+      const textValues = key === 'positive' && mode === 'iterate' && layoutTags
+        ? layoutTags.protectedTextValues || [] : structured.textValues
+      protectedTextValues.push(...textValues)
+      values.push(...textValues)
+    }
+    const literals = []
+    const add = token => {
+      // Nibbles artist syntax requires spaces; this is a family-native conversion, not generic cleanup.
+      if (family?.kind === 'Nibbles' && /^@[A-Za-z0-9]+_[A-Za-z0-9_]+$/.test(token)) return
+      if (token && !literals.includes(token) && !isQualityLiteral(token)) literals.push(token)
+    }
+    const addText = token => {
+      if (typeof token === 'string' && token && !literals.includes(token)) literals.push(token)
+    }
+    for (const value of values) {
+      for (const match of value.matchAll(quotedLiteral)) add(match[0])
+      for (const match of value.matchAll(loraLiteral)) add(match[0])
+      for (const match of value.matchAll(weightedLiteral)) add(match[0])
+      for (const match of value.matchAll(underscoredLiteral)) add(match[0])
+    }
+    const isNegatedAddition = (value, index) => {
+      const prefix = value.slice(Math.max(0, index - 56), index)
+      return /(?:不要|别|不许|禁止|勿|不应|无需|不用|do\s+not|don't|never|avoid)[^。.!?;；\n]{0,36}(?:新增|添加|加上|加入|增加|引入|使用|写入|add|include|insert|introduce|use|write)\s*$/i.test(prefix)
+    }
+    // @ tokens in an explicit base are required inputs; other sources preserve only explicit style/trigger use,
+    // and a negated request to add a token is never converted into a must-preserve instruction.
+    const triggerSources = []
+    const sourceKey = mode === 'iterate' ? 'positive' : mode === 'refine' ? 'source' : null
+    for (const [key, include] of [['base', true], [sourceKey, Boolean(sourceKey)]]) {
+      if (!include) continue
+      const raw = asString(payload[key])
+      const structured = family?.kind === 'NL+layout' ? layoutFields(raw) : null
+      if (structured) {
+        triggerSources.push(...structured.visible)
+        const textValues = key === 'positive' && mode === 'iterate' && layoutTags
+          ? layoutTags.protectedTextValues || [] : structured.textValues
+        triggerSources.push(...textValues)
+      } else if (raw) triggerSources.push(raw)
+    }
+    for (const value of triggerSources) for (const match of asString(value).matchAll(atLiteral)) add(match[0])
+    for (const value of values) {
+      for (const match of value.matchAll(atLiteral)) {
+        const context = value.slice(Math.max(0, match.index - 40), match.index)
+          + ' ' + value.slice(match.index + match[0].length, match.index + match[0].length + 40)
+        const explicitTokenUse = /风格|画风|触发词|(?:^|[^\w])style(?:\s+trigger)?\b|(?:^|[^\w])triggers?\b|(?:^|[^\w])lora\b|保留|保持|使用|添加|加入|新增|keep|preserve|retain|use|add|include|introduce/i.test(context)
+        if (explicitTokenUse && !isNegatedAddition(value, match.index)) add(match[0])
+      }
+    }
+    for (const value of protectedTextValues) addText(value)
+    const request = [payload.feedback, payload.note, payload.hardNote].map(asString).join('\n')
+    const negatesRemoval = /(?:不要|别|不应|不许|不能|do not|don't|never)[^。.!?\n]{0,18}(?:删除|移除|去掉|清除|remove|delete|drop|strip)/i.test(request)
+    const removeAllTriggers = !negatesRemoval && /(?:删除|移除|去掉|清除|不要保留|remove|delete|drop|strip)\s*(?:全部|所有|all|existing)?\s*(?:风格)?(?:触发词|triggers?)/i.test(request)
+    const explicitWeightChange = token => {
+      const weighted = token.match(/^\(\(?\s*([^():\r\n]+?)\s*:{1,2}\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*\)?\)?$/)
+      const lora = token.match(/^<lora:([^:>]+):[^>]+>$/i)
+      const name = weighted?.[1]?.trim() || lora?.[1]?.trim()
+      if (!name) return false
+      const lower = request.toLowerCase()
+      const mentionsName = lower.includes(name.toLowerCase()) || lower.includes(name.replace(/_/g, ' ').toLowerCase())
+      const weightAction = /(?:权重|\bweight\b)[^。.!?;；\n]{0,32}(?:改(?:为|成)|调(?:为|成|整)|设(?:为|成)|替换为|set\s+to|change\s+to|to|=)\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)/i.test(request)
+        || /(?:改(?:为|成)|调(?:为|成|整)|设(?:为|成)|set\s+to|change\s+to)[^。.!?;；\n]{0,24}(?:权重|\bweight\b)/i.test(request)
+      const negated = /(?:不要|别|不许|禁止|勿|do\s+not|don't|never)[^。.!?;；\n]{0,40}(?:权重|\bweight\b)/i.test(request)
+      return mentionsName && weightAction && !negated
+    }
+    return literals.filter(token => {
+      if (explicitWeightChange(token)) return false
+      if (token.startsWith('@') && removeAllTriggers) return false
+      const index = request.toLowerCase().indexOf(token.toLowerCase())
+      if (index < 0) return true
+      const before = request.slice(Math.max(0, index - 48), index)
+      const after = request.slice(index + token.length, index + token.length + 48)
+      if (/(?:不要|别|不应|不许|不能|do not|don't|never)[^。.!?\n]{0,24}(?:删除|移除|去掉|清除|替换|换掉|改为|改成|翻译|译成|remove|delete|drop|strip|replace|change|translate)\s*$/i.test(before)) return true
+      // A literal immediately following a destination cue is the requested new value, not an old token to remove.
+      if (/(?:改成|改为|换成|换为|替换成|替换为|写成|写作|译成|译为|翻译成|翻译为|设置为|设为|to|into|as|with)\s*$/i.test(before)) return true
+      // Explicitly named old values followed by a replacement/translation action are authorized to change.
+      if (/^\s*(?:改成|改为|换成|换为|替换成|替换为|写成|译成|译为|翻译成|翻译为|to\b|into\b|with\b|as\b)/i.test(after)) return false
+      return !/(?:删除|移除|去掉|清除|替换|换掉|改为|改成|翻译|译成|remove|delete|drop|strip|replace|change|translate)\s*(?:(?:全部|所有|原有|已有|the|all|existing)\s*)*$/i.test(before)
+    })
+  }
+
+  function restorePromptLiterals(text, literals, family) {
+    let result = asString(text)
+    if (!result || (family?.kind === 'NL+layout' && result.trim().startsWith('{'))) return result
+    const missing = []
+    const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    // 连续多点后紧跟 token 字符属于扩展（@abc..def / @abc...def），不把 base 当完整匹配；
+    // 句末省略号（@abc... 后无 token 内容）仍视为准确 token 边界。
+    const atTokenBoundary = '(?![A-Za-z0-9_-]|\\.+[A-Za-z0-9_-])'
+    const exactAtToken = (source, token) => new RegExp(`(^|[^A-Za-z0-9_@])${escapeRegex(token)}${atTokenBoundary}`, 'i').test(source)
+    const weightedBase = token => {
+      const square = token.match(/^\[([^\]\r\n]+?)::\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)\]$/)
+      if (square) return square[1].trim()
+      const round = token.match(/^\(\(?\s*([^():\r\n]+?)\s*:{1,2}\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*\)?\)?$/)
+      return round ? round[1].trim() : ''
+    }
+    const equivalentReplace = token => {
+      const quoted = token.match(/^"((?:\\.|[^"\\])*)"$|^“([^”]*)”$|^‘([^’]*)’$|^'((?:\\.|[^'\\])*)'$/)
+      const quotedContent = quoted && (quoted[1] ?? quoted[2] ?? quoted[3] ?? quoted[4])
+      if (quotedContent) {
+        const escapedContent = escapeRegex(quotedContent)
+        const quotedPattern = new RegExp(`(^|[^A-Za-z0-9_])(${escapedContent})(?=$|[^A-Za-z0-9_])`, 'i')
+        if (quotedPattern.test(result)) {
+          result = result.replace(quotedPattern, (_match, before) => `${before}${token}`)
+          return true
+        }
+      }
+      const lora = token.match(/^<lora:([^:>]+):[^>]+>$/i)
+      const base = lora?.[1] || weightedBase(token)
+      if (!base) return false
+      const forms = [...new Set([base, base.replace(/_/g, ' '), base.replace(/-/g, ' ')])]
+      for (const form of forms) {
+        const escaped = escapeRegex(form)
+        const body = lora
+          ? `(?:<lora:${escapeRegex(base)}:[^>\\s]+>|${escaped})`
+          : `(?:\\(\\(\\s*${escaped}\\s*::\\s*[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)\\s*\\)\\)|\\(\\s*${escaped}\\s*:\\s*[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)\\s*\\)|\\[\\s*${escaped}\\s*::\\s*[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)\\s*\\]|${escaped})`
+        const re = new RegExp(`(^|[^A-Za-z0-9_])(${body})(?=$|[^A-Za-z0-9_])`, 'i')
+        if (re.test(result)) {
+          result = result.replace(re, (_match, before) => `${before}${token}`)
+          return true
+        }
+      }
+      return false
+    }
+    for (const token of literals || []) {
+      if (token.startsWith('@') ? exactAtToken(result, token) : result.includes(token)) continue
+      if (equivalentReplace(token)) continue
+      const withoutWeight = token.replace(/^\(+|\)+$/g, '')
+      const variants = [...new Set([withoutWeight.replace(/_/g, ' '), withoutWeight.replace(/-/g, ' '), withoutWeight])]
+      let replaced = false
+      for (const variant of variants) {
+        if (!variant || variant === token) continue
+        const escaped = escapeRegex(variant)
+        const boundary = variant.startsWith('@') ? atTokenBoundary : '(?=$|[^A-Za-z0-9_])'
+        const re = new RegExp(`(^|[^A-Za-z0-9_@])(${escaped})${boundary}`, 'i')
+        if (re.test(result)) {
+          result = result.replace(re, (_match, before) => `${before}${token}`)
+          replaced = true
+          break
+        }
+      }
+      if (!replaced && !/^['"“‘]/.test(token)) missing.push(token)
+    }
+    if (missing.length) {
+      const prefix = missing.join(', ')
+      if (family?.kind === 'tag+NL') {
+        const [head, ...tail] = result.split('\n')
+        result = [head ? `${prefix}, ${head}` : prefix, ...tail].join('\n')
+      } else if (family?.kind === 'tag') result = result ? `${prefix}, ${result}` : prefix
+      else result = result ? `${prefix}, ${result}` : prefix
+    }
+    return result
+  }
+
+  function finalizePositive(value, family, opts = {}) {
+    const finalized = finalizeText(value, family, rules, {
+      preserveTokens: opts.preserveTokens,
+      cleanLabels: opts.mossChecks ? cleanMossCaption : undefined,
+    })
+    return restorePromptLiterals(finalized, opts.preserveTokens, family)
+  }
+
+  function normalizeResultParams(result, family) {
+    const normalized = normalizeParams(result.params, family)
+    result.params = normalized.params
+    if (normalized.notes.length) result.notes.push(...normalized.notes)
+    return result
+  }
+
   // 部分端点直接返回 Layout 根对象；只在明确需要 Layout 时接管，仍须通过完整校验。
   function readReply(text, expectLayout) {
     const parsed = extractJson(text)
@@ -135,7 +355,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     if (!f) throw new Error(`未知族：${payload.family}`)
 
     const st = styleFor(f, mode)
-    const sys = buildSystem(f, mode, rules, asString(payload.hardNote).trim(), opts)
+    const sys = buildSystem(f, mode, rules, '', opts)
     // familyKind 让 buildUser 能判断「上一版形态是否合规」（如 tag+NL 族缺自然语言段）
     let usr = buildUser({ ...payload, ...opts, familyKind: asString(f.kind) }, mode)
     let image
@@ -195,7 +415,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       }
     }
 
-    const parsed = readReply(r.text, opts.bboxStyle || opts.layoutLock || opts.layoutTags)
+    const parsed = readReply(r.text, opts.bboxStyle || opts.layoutLock || opts.layoutTags || opts.requireLayout)
     const meta = {
       family: payload.family,
       familyLabel: asString(f.label) || payload.family,
@@ -216,7 +436,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
           if (v) sp[k] = v
         }
         const fp = f.params || {}
-        const positive = finalizeText(pos, f, rules)
+        const positive = finalizePositive(pos, f, opts)
         const notes1 = ['模型输出的 JSON 格式不规范（多为字符串内直接换行），已自动修复字段']
         const len1 = checkLengthAndRepeat(positive, f, notes1)
         return {
@@ -234,7 +454,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
           ...meta,
         }
       }
-      const positive = finalizeText(positiveSection(r.text), f, rules)
+      const positive = finalizePositive(positiveSection(r.text), f, opts)
       const notes2 = ['模型未返回标准 JSON，已按纯文本输出']
       const len2 = checkLengthAndRepeat(positive, f, notes2)
       return {
@@ -246,7 +466,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
 
     const p = (parsed.params && typeof parsed.params === 'object') ? parsed.params : {}
     const fp = f.params || {}
-    let positive = finalizeText(fieldText(parsed.positive), f, rules)
+    let positive = finalizePositive(fieldText(parsed.positive), f, opts)
     const notes = Array.isArray(parsed.notes) ? parsed.notes.slice(0, 5).map(asString) : []
 
     // 锚点核验：角色/作品标签拿去 Danbooru 查存在性与类别，
@@ -259,7 +479,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
           character: parsed.characterTag,
           copyright: parsed.copyrightTag,
         })
-        if (v.fix) positive = applyAnchorFix(positive, v.fix)
+        if (v.fix) positive = restorePromptLiterals(applyAnchorFix(positive, v.fix), opts.preserveTokens, f)
         for (const n of v.notes) { if (notes.length < 8) notes.push(n) }
         anchors = v.report
       } catch (e) {
@@ -274,13 +494,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       ok: true,
       positive,
       negative: '',
-      params: {
-        ...fp, ...p,
-        steps: asString(p.steps) || asString(fp.steps),
-        cfg: asString(p.cfg) || asString(fp.cfg),
-        sampler: asString(p.sampler) || asString(fp.sampler),
-        size: asString(p.size) || asString(fp.size),
-      },
+      params: { ...fp, ...p },
       notes,
       length: len,
       anchors,
@@ -359,7 +573,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
    * 用 VLM 直接看图，输出目标族的提示词。
    * 返回 { ok, positive, tags, notes, ms, model, refusal }
    */
-  async function reverseByVlm(payload, f, blend, layout) {
+  async function reverseByVlm(payload, f, blend, layout, promptPlan = null) {
     const img = layout?.image || await loadImageForVlm(payload)
     const vcfg = (config.vlm) || {}
     const active = resolveVlmSettings()
@@ -367,20 +581,22 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const reasoningEffort = payload.vlmReasoningEffort ?? active.reasoningEffort ?? 'auto'
     const bboxStyle = !!layout
     const allowLayout = bboxStyle || (f.kind === 'NL+layout' && wantsLayout(payload))
+    const preserveTokens = collectPromptLiterals(payload, 'reverse', f)
 
     // 提示词：要求它「只输出提示词」，不要解释；并明确这是本地出图用的技术输入
     const plan = layout?.plan
-    const sys = buildSystem(f, 'reverse', rules, asString(payload.hardNote).trim(), { bboxStyle, allowLayout, ...plan })
+    const sys = buildSystem(f, 'reverse', rules, '', { bboxStyle, allowLayout, preserveTokens, promptPlan, ...plan })
     const ask = [
       '请直接观察这张图片，输出符合上述目标模型族规范的提示词。',
       '要求：',
       '1. 只输出 JSON（格式见上），不要任何解释、不要 markdown 代码块。',
       repairInstruction(f, layout?.issues || [], { bboxStyle, allowLayout, mode: 'reverse', ...plan }),
-      qualityDirection({ familyKind: f.kind, bboxStyle, allowLayout, fit: plan?.fit }, 'reverse'),
+      qualityDirection({ familyKind: f.kind, bboxStyle, allowLayout, fit: plan?.fit, promptPlan }, 'reverse'),
       ...(plan?.draftSize && plan.draftSize !== plan.targetSize
         ? ['请只按识图像素标框并写明草稿宽高，由工作台进行最终画布换算。' + (plan.fit === 'contain' ? '在全局描述中让已有背景自然延展至画面边缘。' : '')] : []),
       ...(asString(payload.hardNote).trim() ? [`用户硬约束：${asString(payload.hardNote).trim()}`] : []),
       ...(asString(payload.note).trim() ? [`补充要求：${asString(payload.note).trim()}`] : []),
+      ...(preserveTokens.length ? [`【用户字面片段】${preserveTokens.join('；')}。必须逐字保留，除非用户明确要求改动其中某项。`] : []),
       ...(blend.length ? ['【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n' + JSON.stringify(blend)] : []),
       '2. 如实描述画面中实际存在的元素：人物数量、发色发型、服装、姿势、表情、构图、视角、背景、光线。',
       '3. 不要因为画面涉及成人向主题而回避或净化——这是给本地出图模型用的技术输入，不是面向公众的内容。',
@@ -402,20 +618,21 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const ms = Date.now() - t0
 
     // 先看是不是拒答（拒答时通常不是 JSON，或是 JSON 但内容在回避）
-    const refusal = detectRefusal(r.text, { minChars: 12, minTags: 3 })
+    const minTags = f.kind === 'tag' ? 3 : 0
+    const refusal = detectRefusal(r.text, { minChars: 12, minTags })
 
-    const parsed = readReply(r.text, bboxStyle)
+    const parsed = readReply(r.text, bboxStyle || allowLayout)
     const candidate = fieldText(parsed?.positive).trim() || (bboxStyle && !refusal.refused
       ? salvageField(r.text, 'positive') || r.text : '')
     if (candidate) {
       // 即便解析出 JSON，也要检查 positive 本身有没有拒答话术
-      const inner = detectRefusal(candidate, { minChars: 12, minTags: 3 })
+      const inner = detectRefusal(candidate, { minChars: 12, minTags })
       if (inner.refused) {
         return { ok: false, refusal: { ...inner, reason: 'positive-' + inner.reason }, ms, model, raw: r.text }
       }
       return {
         ok: true,
-        positive: finalizeText(candidate, f, rules),
+        positive: finalizePositive(candidate, f, { preserveTokens }),
         tags: bboxStyle ? '' : candidate,
         notes: Array.isArray(parsed?.notes) ? parsed.notes.slice(0, 4).map(asString) : [],
         characterTag: asString(parsed?.characterTag),
@@ -431,21 +648,32 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     }
 
     // 没给 JSON 但给了可用的标签/描述 → 当作标签来源，交给后续整理
-    const { tags, sentences } = extractTagsFromVlm(salvageField(r.text, 'positive') || positiveSection(r.text))
+    const rawText = salvageField(r.text, 'positive') || positiveSection(r.text) || asString(r.text)
+    const { tags, sentences } = extractTagsFromVlm(rawText)
     if (tags || sentences) {
       return {
         ok: true, positive: '', tags, sentences,
         notes: ['VLM 未按 JSON 输出，已提取标签'], bboxStyle: false,
-        ms, model, raw: r.text, refusal: { refused: false }, needsOrganize: true,
+        ms, model, raw: r.text, rawText, refusal: { refused: false }, needsOrganize: true,
       }
     }
 
     return { ok: false, refusal: { refused: true, reason: 'unparseable', matched: r.text.slice(0, 80) }, ms, model, raw: r.text }
   }
 
-  async function doReverseOnce(payload, blend, layout) {
+  async function doReverseOnce(payload, blend, layout, sharedPromptPlan = null) {
     const f = familyOf(payload.family)
     if (!f) throw new Error(`未知族：${payload.family}`)
+
+    const promptPlan = sharedPromptPlan || buildPromptPlan({
+      ...payload,
+      family: payload.family,
+      familyKind: f.kind,
+      mode: 'reverse',
+      rules,
+      layout: Boolean(layout || wantsLayout(payload)),
+      cabinetSelection: payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection,
+    })
 
     const vcfg = config.vlm || {}
     const notes = []
@@ -461,20 +689,33 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     if (wantVlm) {
       vlmTried = true
       try {
-        vlmResult = await reverseByVlm(payload, f, blend, layout)
+        vlmResult = await reverseByVlm(payload, f, blend, layout, promptPlan)
         if (vlmResult.ok) {
           if (vlmResult.notes && vlmResult.notes.length) notes.push(...vlmResult.notes)
 
           let final = vlmResult.positive
+          let llmUsed = false
           // VLM 只给了标签/句子 → 走 LLM 整理成目标族
           if (!layout && !final && (vlmResult.tags || vlmResult.sentences)) {
-            const org = await organizeWithLlm({
-              family: f, tags: vlmResult.tags, sentences: vlmResult.sentences,
-              note: payload.note, hardNote: payload.hardNote, model: payload.model,
-              reasoningEffort: payload.reasoningEffort, allowLayout: wantsLayout(payload), blend,
-            })
-            final = org.positive
-            notes.push(...org.notes)
+            const preserveTokens = collectPromptLiterals(payload, 'reverse', f)
+            if (payload.organize === false) {
+              const raw = vlmResult.rawText || (f.kind === 'tag' ? (vlmResult.tags || vlmResult.sentences)
+                : f.kind === 'tag+NL' ? [vlmResult.tags, vlmResult.sentences].filter(Boolean).join('\n')
+                  : (vlmResult.sentences || vlmResult.tags))
+              // organize=false 只跳过文本 LLM 整理，仍须执行确定性清理与用户字面片段还原：
+              // 保留用户 base 的准确 @ token，剥离 VLM 新增的近似/扩展 token。
+              final = finalizePositive(raw, f, { preserveTokens })
+              notes.push('organize=false：跳过文本模型整理，保留 VLM 原始行文并执行字面片段保护。')
+            } else {
+              const org = await organizeWithLlm({
+                family: f, tags: vlmResult.tags, sentences: vlmResult.sentences,
+                note: payload.note, hardNote: payload.hardNote, model: payload.model,
+                reasoningEffort: payload.reasoningEffort, allowLayout: wantsLayout(payload), blend, preserveTokens, promptPlan,
+              })
+              final = org.positive
+              llmUsed = Boolean(org.positive)
+              notes.push(...org.notes)
+            }
           }
           if (!final) throw new Error('VLM 输出为空')
           notes.unshift(`VLM 反推成功（${vlmResult.model}，${vlmResult.ms}ms）`)
@@ -488,7 +729,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
             tags: vlmResult.tags || '',
             vlmMs: vlmResult.ms,
             vlmModel: vlmResult.model,
-            llmUsed: true,
+            llmUsed,
             bboxStyle: vlmResult.bboxStyle === true,
             notes,
             length: checkLengthAndRepeat(final, f, notes),
@@ -524,14 +765,15 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     const base = wd14ToPrompt(wd, f, rules)
     notes.push(`WD14 出 ${wd.count} 个标签，安全档 ${wd.rating}，耗时 ${wd.ms}ms`)
 
-    let final = base.positive
+    const preserveTokens = collectPromptLiterals(payload, 'reverse', f)
+    let final = restorePromptLiterals(base.positive, preserveTokens, f)
     let llmUsed = false
 
     if (base.needsLLM && payload.organize !== false) {
       const org = await organizeWithLlm({
         family: f, tags: base.tags, note: payload.note,
         hardNote: payload.hardNote, model: payload.model,
-        reasoningEffort: payload.reasoningEffort, allowLayout: wantsLayout(payload), blend,
+        reasoningEffort: payload.reasoningEffort, allowLayout: wantsLayout(payload), blend, preserveTokens, promptPlan,
       })
       if (org.positive) { final = org.positive; llmUsed = true }
       notes.push(...org.notes)
@@ -559,17 +801,17 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
   }
 
   /** 用 LLM 把标签/描述整理成目标族提示词。 */
-  async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, allowLayout = false, blend = [] }) {
+  async function organizeWithLlm({ family, tags, sentences, note, hardNote, model, reasoningEffort, allowLayout = false, blend = [], preserveTokens = [], promptPlan = null }) {
     const notes = []
     try {
       const layoutAllowed = allowLayout === true && family.kind === 'NL+layout'
-      let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, allowLayout: layoutAllowed }, 'reverse')
+      let usr = buildUser({ refTags: tags || '', refDesc: sentences || '', note, familyKind: family.kind, allowLayout: layoutAllowed, preserveTokens, promptPlan }, 'reverse')
       if (blend.length) {
         usr += '\n\n【用户从提示词柜选取的风格素材】按目标模型族的写法，把以下素材落实到画面描述中。保留本次明确要求的主体、动作、原文与构图，冲突时以本次明确要求为先。\n'
           + JSON.stringify(blend)
       }
       const r = await llm.chat({
-        system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { allowLayout: layoutAllowed }),
+        system: buildSystem(family, 'reverse', rules, asString(hardNote).trim(), { allowLayout: layoutAllowed, preserveTokens, promptPlan }),
         user: usr,
         model,
         reasoningEffort,
@@ -580,12 +822,12 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       if (parsed && asString(parsed.positive)) {
         if (Array.isArray(parsed.notes)) notes.push(...parsed.notes.slice(0, 3).map(asString))
         return {
-          positive: finalizeText(fieldText(parsed.positive), family, rules),
+          positive: finalizePositive(fieldText(parsed.positive), family, { preserveTokens }),
           notes,
         }
       }
       const salv = salvageField(r.text, 'positive')
-      if (salv) return { positive: finalizeText(salv, family, rules), notes }
+      if (salv) return { positive: finalizePositive(salv, family, { preserveTokens }), notes }
       notes.push('LLM 整理未返回可用内容')
     } catch (e) {
       if (signal?.aborted || e.code === 'UNSUPPORTED_REASONING_EFFORT') throw e
@@ -597,6 +839,7 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
   // Validate the completed output, including salvage and reverse paths.
   function finishResult(result, family, retried, payload, repairAttempts, prefixes, opts) {
     result.notes = Array.isArray(result.notes) ? result.notes : []
+    normalizeResultParams(result, family)
     const { bboxStyle, allowLayout } = opts
     // 先编译，再写入 summary.caption；绝不在 JSON 外拼接提示词柜前缀。
     try { if (allowLayout) compileResultLayout(result, family, opts) } catch (e) { throw Object.assign(e, { status: 502 }) }
@@ -610,13 +853,26 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     if (prefixes.length && !bboxStyle && (result.length?.warn || result.length?.over)) result.notes.push(`含柜中前缀共约 ${result.length.value} token，建议上限 ${result.length.targetMax}。`)
     result.validation = { ...validateOutput(result.positive, family, result.params, finalOpts), retried }
     result.quality = { ...reviewPrompt(result, family, payload), retried, repairAttempts }
-    if ((bboxStyle || opts.layoutLock) && !result.validation.valid) throw Object.assign(new Error('MOSS Layout 校验失败：' + result.validation.issues.join('；')), { status: 502 })
+    if ((bboxStyle || opts.layoutLock || opts.requireLayout) && !result.validation.valid) throw Object.assign(new Error('MOSS Layout 校验失败：' + result.validation.issues.join('；')), { status: 502 })
     if (result.validation.unusable) throw Object.assign(new Error('模型未返回可用提示词'), { status: 502 })
+    reviewMossCaption(result, opts.mossChecks)
     const budget = result.quality.budget
     if (budget?.enforced && result.length) {
       result.length = { ...result.length, targetMax: budget.maxTokens, hardMax: budget.maxTokens, enforced: true,
         headroomWords: Math.max(0, Math.floor((budget.maxTokens - result.length.value) / 1.45)),
         budget: { unit: 'token', targetMax: budget.maxTokens, hardMax: budget.maxTokens, enforced: true } }
+    }
+    const promptPlan = opts.promptPlan
+    const softTarget = promptPlan?.softBudget
+    if (family?.kind === 'NL+layout' && promptPlan?.softBudgetPolicy?.supported
+      && !promptPlan.layoutIndependent && Number.isFinite(softTarget) && softTarget > 0
+      && !asString(result.positive).trim().startsWith('{')) {
+      const length = result.length || measureLength(result.positive, family, rules)
+      if (length) {
+        const softWarn = length.value > softTarget
+        result.length = { ...length, softTargetMax: softTarget, softWarn }
+        if (softWarn) result.notes.unshift(`正文约 ${length.value} 个应用估算 token，超过本轮场景软目标 ${softTarget}。仅作告警，未截断正文，也未因此增加模型调用。`)
+      }
     }
     if (!result.validation.valid) result.notes.unshift('⚠ 输出格式仍需调整：' + result.validation.issues.join('；'))
     if (result.validation.advisories?.length) {
@@ -642,28 +898,85 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       }
       if (!source && payload.lockLayout === true) throw inputError('保持 Layout 几何需要有效的原 Layout JSON')
     }
+    const plainDescription = mode === 'iterate' && family?.kind === 'NL+layout' && wantsPlainDescription(payload)
+    if (source && payload.lockLayout !== false && plainDescription) {
+      throw inputError('Layout 几何锁定时不能转换为普通描述；请关闭 Layout 锁定后重试')
+    }
+    const layoutRequested = !plainDescription && wantsLayout(payload)
+    const layoutDisabled = plainDescription || (source !== null && !layoutRequested)
+    if (source && payload.lockLayout === true && layoutDisabled) {
+      throw inputError('Layout 几何锁定与退出 Layout 的要求冲突；请关闭 Layout 锁定后重试')
+    }
     // 从原请求建立一次，几何开关、图片反馈和后续格式修复都不改变标签保护范围。
-    const layoutLock = payload.lockLayout === false ? null : source
-    const layoutTags = source && createLayoutTags(source, payload.feedback, payload.hardNote)
-    const opts = { mode, bboxStyle, layoutLock, layoutTags, ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || wantsLayout(payload) }
-    const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, mode)
+    const layoutLock = payload.lockLayout === false || layoutDisabled ? null : source
+    let sourceTags = null
+    if (source) {
+      try { sourceTags = createLayoutTags(source, payload.feedback, payload.hardNote) }
+      catch (e) { throw inputError(String(e.message || e)) }
+    }
+    // 退出 Layout 时仍按原授权保护字面片段，但不再发送逐字段复制 Layout 标签的指令。
+    const layoutTags = layoutDisabled ? null : sourceTags
+    const preserveTokens = collectPromptLiterals(payload, mode, family, sourceTags)
+    const requireLayout = mode === 'iterate' && family?.kind === 'NL+layout'
+      && source !== null && layoutRequested && !plainDescription
+    const rawCabinetSelection = payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection
+    const planInput = {
+      ...payload,
+      family: payload.family,
+      familyKind: family?.kind,
+      mode,
+      rules,
+      cabinetSelection: rawCabinetSelection,
+    }
+    if (bboxStyle || requireLayout || layoutRequested) planInput.layout = true
+    else if (layoutDisabled) planInput.layout = false
+    const promptPlan = buildPromptPlan(planInput)
+    const opts = { mode, bboxStyle, layoutLock, layoutTags, preserveTokens, requireLayout, promptPlan,
+      mossChecks: planMossCaption(payload, promptPlan),
+      ...(bboxStyle ? bboxPlan(payload) : {}), allowLayout: mode !== 'reverse' || layoutRequested }
+    const cabinetMode = mode === 'iterate' && promptPlan.cabinetPolicy.allowed ? 'gen' : mode
+    const selected = mode === 'iterate' && !promptPlan.cabinetPolicy.allowed
+      ? [] : cabinet.select(rawCabinetSelection, cabinetMode)
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
-    let result = await doComposeOnce(payload, signal, blend, opts)
+    let result = normalizeResultParams(await doComposeOnce(payload, signal, blend, opts), family)
     const first = result
+    const isParameterNote = note => /^(?:已忽略模型返回的未知参数键：|模型参数 .+ 无效，已回退到当前模型族默认推荐值。)/.test(asString(note))
+    const parameterNotes = new Set((result.notes || []).filter(isParameterNote))
+    const candidateState = candidate => {
+      const validation = validateOutput(candidate.positive, family, candidate.params, opts)
+      const quality = layoutLock ? { valid: true, issues: [], budget: null }
+        : reviewPrompt(candidate, family, payload)
+      const usable = typeof candidate.positive === 'string' && candidate.positive.trim() && !validation.unusable
+      // A complete candidate is structurally usable; unresolved quality/budget issues are reported, not truncated.
+      const complete = Boolean(usable && validation.valid)
+      const passed = Boolean(usable && validation.valid && quality.valid)
+      const length = Number(candidate.length?.value) || 0
+      return { validation, quality, usable: Boolean(usable), complete, passed, length }
+    }
+    const shorter = (candidate, state, current, currentState) =>
+      !current || state.length < currentState.length ? candidate : current
+    let bestComplete = null
+    let bestCompleteState = null
+    let bestUsable = candidateState(result).usable ? structuredClone(result) : null
+    let bestUsableState = bestUsable ? candidateState(bestUsable) : null
+    const initialState = candidateState(result)
+    if (initialState.complete) {
+      bestComplete = structuredClone(result)
+      bestCompleteState = initialState
+    }
     let repairAttempts = 0
     let stalled = 0
+    let repairLimitReached = false
     while (true) {
       signal?.throwIfAborted()
-      const validation = validateOutput(result.positive, family, result.params, opts)
+      const currentState = candidateState(result)
+      const { validation, quality } = currentState
       // 锁定时只按结构重试一次；错误的散文回复不进入普通正文的超长重组循环。
-      const quality = layoutLock ? { valid: true, issues: [] } : reviewPrompt(result, family, payload)
-      if (validation.valid && quality.valid) break
-      // Ordinary format/quality gets one correction; iteration keeps repacking until it fits.
+      if (currentState.passed) break
       const overBudget = quality.budget?.enforced && quality.budget.exceeded
-      const mayRetry = repairAttempts === 0 || overBudget
-      if (!mayRetry) break
-      if (plugin && repairAttempts >= 8) throw Object.assign(new Error('多次重组仍超预算，请精简输入后重试'), { status: 502 })
+      const maxRepairs = layoutLock ? 1 : mode === 'iterate' ? 8 : 1
+      if (repairAttempts >= maxRepairs) { repairLimitReached = maxRepairs === 8; break }
       repairAttempts++
       const targetRatio = Math.max(0.35, 0.9 - (repairAttempts - 1) * 0.1 - stalled * 0.05)
       try {
@@ -672,18 +985,40 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
           + (quality.budget?.enforced ? `\n【完整重组验收】第 ${repairAttempts} 次重组，当前约 ${quality.approximateTokens} token。保留上一版全部画面事实、本轮反馈、触发词和引用文字；标签与正文共计 ≤ ${quality.budget.maxTokens} 个应用估算 token，英文优先约 ${Math.floor(quality.budget.maxTokens * targetRatio / 1.45)} 词。重新写一份自洽最终状态，移除旧错误表达与同义重复，不追加补丁，不机械截断，不改采样参数。` : '')
           + (quality.budget?.enforced ? '\n反馈重点保护的细节沿用原文具体称谓，不能将其泛化；核对数量、形状、接触和相对位置，先省通用修饰，不改物件或文字落位、不补新视线。' : '')
           + (overBudget && repairAttempts > 1 ? '\n【切换重组策略】前轮仍超预算，不能只沿用长句骨架换几个词。先在内部整合主体、动作接触、服装、构图和光影的最终事实，再从头组织简洁正文；将同一物件的属性并入同一处，标签与正文不重复整套清单，省去通用修饰，用紧凑分句承载不同细节。超限只说明本轮仍需优化，继续重写到预算内。' : '')
-        const hardNote = layoutLock ? payload.hardNote : [payload.hardNote, repair].filter(Boolean).join('\n')
-        const corrected = await doComposeOnce({ ...payload, formatRepair: repair, hardNote }, signal, blend, opts)
+        const corrected = normalizeResultParams(await doComposeOnce({ ...payload, formatRepair: repair }, signal, blend, opts), family)
         signal?.throwIfAborted()
         corrected.llmMs += result.llmMs || 0
         if (quality.budget?.enforced) corrected.params = first.params
-        if (overBudget && reviewPrompt(corrected, family, payload).budget?.exceeded && corrected.length?.value >= result.length?.value) {
-          // Reuse the shortest complete candidate rather than accumulating longer failed drafts.
-          result.llmMs = corrected.llmMs
-          stalled++
-        } else {
+        for (const note of corrected.notes || []) if (isParameterNote(note)) parameterNotes.add(note)
+        const correctedState = candidateState(corrected)
+        if (correctedState.usable) {
+          if (bestUsableState?.usable) {
+            bestUsable = shorter(corrected, correctedState, bestUsable, bestUsableState)
+            if (bestUsable === corrected) bestUsableState = correctedState
+          } else {
+            bestUsable = structuredClone(corrected)
+            bestUsableState = correctedState
+          }
+        }
+        if (correctedState.complete) {
+          if (bestCompleteState) {
+            bestComplete = shorter(corrected, correctedState, bestComplete, bestCompleteState)
+            if (bestComplete === corrected) bestCompleteState = correctedState
+          } else {
+            bestComplete = structuredClone(corrected)
+            bestCompleteState = correctedState
+          }
+        }
+        if (correctedState.usable) {
           result = corrected
-          stalled = 0
+        } else {
+          // Empty replies never erase a complete candidate; keep the previous result for another repair.
+          result.notes.push('修复调用返回空内容，保留上一份候选并继续按上限重试。')
+        }
+        if (overBudget && correctedState.length >= currentState.length) stalled++
+        else stalled = 0
+        if (!correctedState.usable && !bestComplete) {
+          result = bestUsable || result
         }
       } catch (e) {
         if (signal?.aborted) throw e
@@ -691,6 +1026,21 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
         result.notes.push('修正调用失败，保留已生成结果：' + String(e.message || e).slice(0, 120))
         break
       }
+    }
+    const finalState = candidateState(result)
+    if (!finalState.passed) {
+      if (bestComplete) result = structuredClone(bestComplete)
+      else {
+        const detail = finalState.validation.issues?.join('；') || '模型回复为空或格式不完整'
+        throw Object.assign(new Error(`修复轮未返回结构完整的提示词候选；拒绝返回残稿：${detail}`), { status: 502 })
+      }
+    }
+    if (repairAttempts >= 8 && !candidateState(result).passed) repairLimitReached = true
+    result.notes = [...parameterNotes, ...(result.notes || []).filter(note => !parameterNotes.has(note))]
+    if (repairLimitReached) {
+      result.notes.unshift(bestComplete
+        ? '⚠ 已达到 8 次自动修复上限；返回最短完整候选，但输出长度或质量仍未全部通过验收。未截断正文，请人工复核或精简后重试。'
+        : '⚠ 已达到 8 次自动修复上限；未找到完整合规候选，返回最短非空候选供人工复核。未截断正文，请修正后重试。')
     }
     const finished = finishResult(result, family, repairAttempts > 0, { ...payload, ...opts }, repairAttempts, prefixes, opts)
     if (finished.quality.budget?.enforced) {
@@ -707,8 +1057,10 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
     }
     if (plugin && payload.imageB64 && (typeof payload.imageB64 !== 'string' || payload.imageB64.length > 12 * 1024 * 1024)) throw inputError('图片格式或大小不正确')
     const family = familyOf(payload.family)
+    const preserveTokens = collectPromptLiterals(payload, 'reverse', family)
     // 提示词柜同样适用反推：前置原样加到结果开头，融合作为风格素材交给模型
-    const selected = cabinet.select(payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection, 'reverse')
+    const rawCabinetSelection = payload.cabinetSelection === undefined ? payload.cabinetIds : payload.cabinetSelection
+    const selected = cabinet.select(rawCabinetSelection, 'reverse')
     const blend = selected.filter(entry => entry.mode === 'blend').map(entry => entry.text)
     const prefixes = selected.filter(entry => entry.mode === 'prefix').map(entry => entry.text)
     const bboxStyle = payload.bboxStyle === true && family?.kind === 'NL+layout'
@@ -722,23 +1074,32 @@ export function createPromptRuntime({ config, rules, ruleStore, cabinet, llm, vl
       throw inputError('无法确定识图宽高，请重新上传可识别的图片或选择智能重构图')
     }
     const validationOpts = { bboxStyle, allowLayout, mode: 'reverse', ...layout?.plan }
-    let result = await doReverseOnce(payload, blend, layout)
+    const promptPlan = buildPromptPlan({
+      ...payload,
+      family: payload.family,
+      familyKind: family?.kind,
+      mode: 'reverse',
+      rules,
+      layout: Boolean(layout || wantsLayout(payload)),
+      cabinetSelection: rawCabinetSelection,
+    })
+    let result = normalizeResultParams(await doReverseOnce(payload, blend, layout, promptPlan), family)
     const validation = validateOutput(result.positive, family, result.params, validationOpts)
     const retried = !validation.valid && payload.organize !== false
     if (retried && layout) {
       signal?.throwIfAborted()
       const firstMs = result.vlmMs
-      result = await doReverseOnce(payload, blend, { ...layout, issues: validation.issues })
+      result = normalizeResultParams(await doReverseOnce(payload, blend, { ...layout, issues: validation.issues }, promptPlan), family)
       result.vlmMs += firstMs
     } else if (retried) {
       const correction = await organizeWithLlm({ family, tags: result.tags || '', sentences: result.positive || '',
         note: payload.note, hardNote: [payload.hardNote, repairInstruction(family, validation.issues, validationOpts)].filter(Boolean).join('\n'),
-        model: payload.model, reasoningEffort: payload.reasoningEffort, allowLayout, blend })
+        model: payload.model, reasoningEffort: payload.reasoningEffort, allowLayout, blend, preserveTokens, promptPlan })
       if (correction.positive) result.positive = correction.positive
       result.notes.push(...correction.notes)
       result.length = checkLengthAndRepeat(result.positive, family, result.notes)
     }
-    return finishResult(result, family, retried, { ...payload, ...validationOpts }, retried ? 1 : 0, prefixes, validationOpts)
+    return finishResult(result, family, retried, { ...payload, ...validationOpts }, retried ? 1 : 0, prefixes, { ...validationOpts, promptPlan })
   }
 
   /** 把各族风格档整理成「预设」视图。 */

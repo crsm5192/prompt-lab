@@ -127,7 +127,10 @@ function serializeLayout(draft, formatBox) {
     if (item.label === 'text') {
       require('text' in item, `${location}: text 元素必须有 text 字段`)
     }
-    if ('text' in item) text(item.text, `${location}.text`)
+    if ('text' in item) {
+      require(item.label === 'text', `${location}.text 仅允许出现在 label=text 的画内文字项`)
+      text(item.text, `${location}.text`)
+    }
     for (const key of ['tags', 'palette']) {
       if (key in item) strings(item[key], `${location}.${key}`)
     }

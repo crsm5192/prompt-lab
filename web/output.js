@@ -4,16 +4,112 @@ import { isCompositionMode } from './art-direction.js'
 import { nibblesCheck } from './nibbles.js'
 import { validateReasoningEffort } from './llm.js'
 import { bboxInstruction } from './moss-bbox.js'
+import { detectLayoutIntent } from './prompt-plan.js'
 
 export function inputError(message) {
   return Object.assign(new Error(message), { status: 400 })
 }
 
 export function wantsLayout(payload = {}) {
-  const text = ['note', 'hardNote', 'brief', 'feedback'].map((k) => String(payload?.[k] || '')).join('\n')
-  if (!text.trim()) return false
-  if (/(?:不要|不用|不使用|无需|禁止)\s*(?:JSON\s*)?Layout|\b(?:no|without|avoid)\s+(?:json\s+)?layout\b/i.test(text)) return false
-  return /(?:使用|输出|改为|转为|按|用)\s*(?:JSON\s*)?Layout|\b(?:use|output|as|in)\s+(?:json\s+)?layout\b|\bLayout\s+JSON\b/i.test(text)
+  return detectLayoutIntent(payload)
+}
+
+/** Detect only an explicit request to leave an existing MOSS Layout for prose. */
+export function wantsPlainDescription(payload = {}) {
+  const proseTarget = /(?:普通(?:英文)?(?:画面)?描述|自然语言(?:画面)?描述|连贯(?:英文)?描述|英文(?:画面)?描述|plain(?:\s+english)?\s+(?:description|text)|natural\s+language(?:\s+description)?|prose)/i
+  const chineseRequest = /(?:转换为|转换成|转写为|转写成|改写为|改写成|输出为|改成|改为|转成|转为|写成|变成)[^.!?;；\n]{0,32}?(?:普通(?:英文)?(?:画面)?描述|自然语言(?:画面)?描述|连贯(?:英文)?描述|英文(?:画面)?描述)/ig
+  const englishRequest = /\b(?:convert|change|rewrite|turn|render)\b(?:(?!,\s*(?:(?:and|then|next|instead|please|just|also|now|first|finally|simply|kindly|immediately|directly|firstly|quickly)\b\s*,?\s*)*(?:convert|change|rewrite|turn|render)\b)[^.!?;；\n]){0,72}?\b(?:to|into|as)\b[^.!?;；\n]{0,32}?(?:plain(?:\s+english)?\s+(?:description|text)|natural\s+language(?:\s+description)?|prose)\b/ig
+  const negation = /(?:不要|别|不许|禁止|勿|不需要|无需|不用|不应|不得|不能|不可(?:以)?|do\s+not(?!\s+(?:only|just|merely)\b)|don['’]t(?!\s+(?:only|just|merely)\b)|never|avoid|\bnot(?!\s+(?:only|just|merely)\b))[^,，.!?;；\n]{0,28}(?:[,，]\s*(?:for any reason|under any circumstances)\s*,?)?\s*$/i
+  const textFieldScope = /(?:招牌|标牌|标题|副标题|字幕|标语|牌匾|匾额)(?:上的|里面的|内的|里的|的|中|上)?\s*(?:画内)?(?:文字|文本|内容|字样)|(?:图|画|图片|插画|画面|图像|绘画|画作)(?:中|里|上|内)?(?:的)?\s*(?:文字|文本|字样|标题|副标题|字幕|标签|标注|文案)|(?:画内文字|图中文字|文字内容|文本内容)|\b(?:captions?|labels?|titles?|subtitles?|texts?)\b|\b(?:sign(?:board)?|title|subtitle|banner|plaque)(?:['’]s)?\s+(?:texts?|wordings?|letterings?|inscriptions?)\b|\b(?:texts?|wordings?|letterings?|inscriptions?)\s+(?:on|in|of)\s+(?:the\s+)?(?:sign|title|subtitle|banner|plaque)\b/i
+  const localLayoutPart = /(?:(?:(?:the\s+)?(?:whole|entire|full|all)\s+)?(?:the\s+)?layout['’]s\s+(?:captions?|texts?|labels?|titles?|subtitles?|items?|box(?:es)?|wordings?|letterings?|inscriptions?)\b|\b(?:whole|entire|full|all)\s+(?:the\s+)?layout\s+(?:captions?|texts?|labels?|titles?|subtitles?|items?|box(?:es)?|wordings?|letterings?|inscriptions?)\b|\b(?:captions?|texts?|labels?|titles?|subtitles?|items?|box(?:es)?|wordings?|letterings?|inscriptions?)\s+(?:of|in|on)\s+(?:the\s+)?(?:(?:whole|entire|full|all)\s+)?layout\b|(?:整个|整体|全部|全局)?\s*(?:layout|布局|画面)\s*(?:中的|里的|内的|的|中|里|内)?\s*(?:所有|全部|一切|每个|各个|这些|那些|一些|若干|部分)?\s*(?:标题|副标题|字幕|文字|文本|字样|标签|标注|文案|框|项|captions?|texts?|labels?|titles?|subtitles?|items?|box(?:es)?|wordings?|letterings?|inscriptions?))/i
+  const globalLayoutTarget = /\b(?:(?:whole|entire|full|all)\s+(?:the\s+)?layout|(?:the\s+)?layout(?:\s+(?:as\s+a\s+whole|itself))?)\b(?!\s*(?:caption|text|label|item|box|wording|lettering|inscription))|(?:整个|整体|全部|全局)\s*(?:layout|布局|画面)/i
+  for (const key of ['note', 'hardNote', 'feedback']) {
+    const text = String(payload?.[key] || '')
+    if (!text.trim()) continue
+    const clauses = text.split(/[;；。.!?\n]+|\bbut\b|\bhowever\b|\band\s+(?=(?:convert|change|rewrite|turn|render)\b)|但是|但|(?:并且|然后|同时)(?=(?:转换|转写|改写|改成|改为|输出为))/i).map(part => part.trim()).filter(Boolean)
+    for (const clause of clauses) {
+      const matches = []
+      for (const pattern of [chineseRequest, englishRequest]) {
+        pattern.lastIndex = 0
+        for (const match of clause.matchAll(pattern)) matches.push({ index: match.index, text: match[0] })
+      }
+      matches.sort((a, b) => a.index - b.index)
+      let previousEnd = 0
+      for (const match of matches) {
+        const before = clause.slice(previousEnd, match.index)
+        previousEnd = match.index + match.text.length
+        let scopeBefore = before.split(/[，,]/).pop()
+        if (!scopeBefore.trim()) {
+          const previous = before.split(/[，,]/).map(part => part.trim()).filter(Boolean).pop() || ''
+          const scopeMatch = previous.match(textFieldScope) || previous.match(localLayoutPart)
+          if (scopeMatch && scopeMatch.index + scopeMatch[0].length === previous.length) scopeBefore = previous
+        }
+        const scopedText = scopeBefore + ' ' + match.text
+        if (localLayoutPart.test(scopedText)) continue
+        if (negation.test(before) || (!globalLayoutTarget.test(match.text) && textFieldScope.test(scopedText))) continue
+        if (proseTarget.test(match.text)) return true
+      }
+    }
+  }
+  return false
+}
+
+function finiteNumber(value, { min = 0, max = 1000, integer = false } = {}) {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  const text = String(value).trim()
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null
+  const n = Number(text)
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) return null
+  return String(value).trim()
+}
+
+/** Keep only family-declared sampler fields and reject malformed model values. */
+export function normalizeParams(value, family) {
+  const defaults = family?.params && typeof family.params === 'object' && !Array.isArray(family.params) ? family.params : {}
+  const allowed = new Set(Object.keys(defaults))
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const params = { ...defaults }
+  const changed = []
+  const unknown = Object.keys(source).filter(key => !allowed.has(key)).slice(0, 8)
+
+  for (const key of allowed) {
+    if (!Object.hasOwn(source, key) || source[key] === '' || source[key] == null) continue
+    const candidate = source[key]
+    let normalized = null
+    if (key === 'steps') {
+      if (typeof candidate === 'string' && /^\s*\d+\s*(?:[-–]\s*\d+)?\s*$/.test(candidate)) {
+        const range = candidate.match(/\d+/g).map(Number)
+        if (range.every(n => n >= 1 && n <= 300) && (range.length === 1 || range[0] <= range[1])) normalized = candidate.trim().replace(/\s*[-–]\s*/, '-')
+      } else normalized = finiteNumber(candidate, { min: 1, max: 300, integer: true })
+    } else if (key === 'cfg') {
+      if (typeof candidate === 'string' && /^\s*\d+(?:\.\d+)?\s*(?:[-–]\s*\d+(?:\.\d+)?\s*)?$/.test(candidate)) {
+        const range = candidate.match(/\d+(?:\.\d+)?/g).map(Number)
+        if (range.every(n => n >= 0 && n <= 100) && (range.length === 1 || range[0] <= range[1])) normalized = candidate.trim().replace(/\s*[-–]\s*/, '-')
+      } else normalized = finiteNumber(candidate, { min: 0, max: 100 })
+    } else if (key === 'size') {
+      if (typeof candidate === 'string') {
+        const m = candidate.trim().match(/^(\d{2,5})\s*[x×]\s*(\d{2,5})$/i)
+        if (m) {
+          const [width, height] = m.slice(1).map(Number)
+          if ([width, height].every(n => n >= 64 && n <= 16384 && n % 8 === 0)) normalized = `${width}x${height}`
+        }
+      }
+    } else if (key === 'shift') {
+      normalized = finiteNumber(candidate, { min: 0, max: 100 })
+    } else if (key === 'sampler' || key === 'slg' || typeof defaults[key] === 'string') {
+      const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
+      if (trimmed && trimmed.length <= 160 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(candidate)) normalized = trimmed
+    } else {
+      normalized = finiteNumber(candidate, { min: 0, max: 1000 })
+    }
+    if (normalized === null) changed.push(key)
+    else params[key] = normalized
+  }
+
+  const notes = []
+  if (unknown.length) notes.push(`已忽略模型返回的未知参数键：${unknown.map(key => /^[A-Za-z0-9_-]{1,40}$/.test(key) ? key : '不可识别键').join('、')}。`)
+  if (changed.length) notes.push(`模型参数 ${changed.join('、')} 无效，已回退到当前模型族默认推荐值。`)
+  return { params, notes }
 }
 
 export function validateTask(payload, reverse = false) {
@@ -70,7 +166,7 @@ export function validateOutput(text, family, params = {}, opts = {}) {
     return { valid: false, unusable: true, issues: ['提示词为空或只有占位内容'], advisories }
   }
   const kind = family?.kind || 'tag'
-  if (kind === 'NL+layout' && (opts.bboxStyle || opts.layoutLock || value.startsWith('{'))) {
+  if (kind === 'NL+layout' && (opts.requireLayout || opts.bboxStyle || opts.layoutLock || value.startsWith('{'))) {
     if (opts.mode === 'reverse' && !opts.bboxStyle && !opts.allowLayout) {
       issues.push('本次未启用 Layout / bbox 分区写法：positive 应为普通英文画面描述，不要输出 JSON Layout')
     } else {
@@ -120,7 +216,7 @@ export function repairInstruction(family, issues, opts = {}) {
       ? (opts.layoutLock ? layoutLockInstruction(opts.layoutLock)
         : opts.bboxStyle ? bboxInstruction(opts.draftSize || opts.targetSize)
         : plainReverseMoss ? '【MOSS 普通英文反推验收】本次未启用 bbox / Layout：positive 必须写 2–4 段完整英文画面描述（段间用空行分隔），严禁输出 JSON Layout、width/height/bbox_coord_space/items 或 [bbox:x1,y1,x2,y2] 区域段。'
-          : layoutInstruction())
+          : layoutInstruction({ preserveExisting: opts.requireLayout === true }))
       : '')
     + '正文直接描述可见画面，不用 caption of 等提示词介绍语；用户要求画出的引用文字和 Layout 的 caption 字段保留。'
     + '保留用户指定的主体、数量、动作、服装、环境、机位、文字和触发词，修正已指出的书写形态、重复或相互冲突的描述；精简不得截断或删除指定内容。不要新增设定。只返回约定 JSON 信封。'
@@ -138,6 +234,7 @@ export function compileResultLayout(result, family, opts = {}) {
   }
   const layout = normalizeLayoutOutput(text, { bboxStyle, targetSize, draftSize, fit, size: result.params?.size })
   if (bboxStyle && !layout) throw new Error('MOSS bbox 必须输出包含 summary 和非空 items 的 Layout JSON')
+  if (opts.requireLayout && !layout) throw new Error('本次迭代必须保持完整 MOSS Layout JSON；如需普通描述请明确提出')
   if (!layout && text.trim().startsWith('{')) throw Object.assign(new Error('MOSS 正文 JSON 缺少有效的 Layout 结构'), { status: 502 })
   if (layout?.kind === 'draft-incomplete') {
     throw Object.assign(new Error('Layout 草稿缺少 width/height 或明确的 params.size'), { status: 502 })

@@ -152,8 +152,28 @@ export function stripForbidden(text, wording) {
   if (!s) return ''
   // artist:xxx / @xxx / @[a|b] —— 只删「前缀式」写法
   s = s.replace(/(^|[,\s])artist:\s*[^,\n]+/gi, '$1')
-  s = s.replace(/(^|[,\s])@\[[^\]]*\]/g, '$1')
-  s = s.replace(/(^|[,\s])@[A-Za-z0-9_\-]+/g, '$1')
+  s = s.replace(/(^|[^A-Za-z0-9_@])@\[[^\]]*\]/g, '$1')
+  // @ token 允许内部 `-` 与单点分段；连续多点后紧跟 token 字符时属于模型新增的
+  // 近似扩展（`@abc..def` / `@abc...def`），整段移除，避免只删 base 留下 `.def` 碎片。
+  // 句末省略号（`@abc...` 后无 token 内容）不吞掉点，交给 guard 保护准确 token 与标点。
+  const removedMarker = '\u0000ATREMOVED\u0000'
+  const beforeTokenRemoval = s
+  s = s.replace(/(^|[^A-Za-z0-9_@])@[A-Za-z0-9_-]+(?:\.+[A-Za-z0-9_-]+)*/g,
+    (_match, before) => `${before}${removedMarker}`)
+  if (s !== beforeTokenRemoval) {
+    // 只在移除点周围清理：两侧相邻分隔符合并为一个列表逗号，行尾悬空逗号/顿号
+    // （`A lamp, @abc...def` / `A lamp、@abc...def`）删除；正常句末 `. ! ?` 与其他
+    // 列表内部逗号不受影响。
+    s = s.replace(new RegExp(`[ \\t]*[,，、]+[ \\t]*${removedMarker}[ \\t]*[,，、]+[ \\t]*(?=[ \\t]*(?:\\r?\\n|$))`, 'g'), '')
+    s = s.replace(new RegExp(`([,，、])(?:[ \\t]*${removedMarker}[ \\t]*[,，、])+[ \\t]*`, 'g'), '$1 ')
+    s = s.replace(new RegExp(`[ \\t]*[,，、]+[ \\t]*${removedMarker}(?=[ \\t]*(?:\\r?\\n|$))`, 'g'), '')
+    s = s.split(removedMarker).join('')
+  }
+  s = s.replace(/\(\s*\)|（\s*）/g, '')
+  // 清理移除 @ token 后遗留的悬空标点，不改变正常句末标点。
+  s = s.replace(/[,，、][ \t]*([.。!?;；！？])/g, '$1')
+  s = s.replace(/^[ \t]*,+[ \t]*/, '')
+  s = s.replace(/[ \t]+([,.;!?。，；！？])/g, '$1')
   // BREAK / // 注释
   s = s.replace(/\bBREAK\b/g, '')
   s = s.replace(/[ \t]*\/\/[^\n]*/g, '')
@@ -170,7 +190,9 @@ export function stripForbidden(text, wording) {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/[ \t]*\n[ \t]*/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
-    .replace(/,[ \t]*,/g, ',')
+    .replace(/(?:,[ \t]*){2,}/g, ',')
+    .replace(/^[ \t]*,+[ \t]*/, '')
+    .replace(/^[ \t]*[.,;:!?。，；：！？]+(?=[ \t]|$)/, '')
     .trim()
 }
 
@@ -259,24 +281,66 @@ export function ensureSafetyTag(text) {
   return text
 }
 
-/** 后处理三步：规范化 + 清违规 + 删泛称。 */
-export function finalizeText(text, family, rules) {
-  if (family?.kind === 'Nibbles') return cleanNibbles(asString(text))
+function guardLiterals(text, values) {
+  const guards = []
+  let guarded = asString(text)
+  const ordered = [...new Set((Array.isArray(values) ? values : []).filter(value => typeof value === 'string' && value))]
+    .sort((a, b) => b.length - a.length)
+  for (const value of ordered) {
+    const marker = `\u0000PL${guards.length}\u0000`
+    if (value.startsWith('@')) {
+      const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      // `-` 属于 @ token 本体；`.` 后（含连续多点）紧跟 token 字符时也属于扩展。
+      // 只有句末/标点后的 `.` 才是边界。这样 `@abc-def` / `@abc.def` / `@abc..def`
+      // / `@abc...def` 不会被当作 `@abc` 原样放行，同时 `@abc.` / `@abc...` /
+      // `@abc,` 等正常标点后的准确 token 仍能保护。
+      const exactToken = new RegExp(`(^|[^A-Za-z0-9_@])(${escaped})(?![A-Za-z0-9_-]|\\.+[A-Za-z0-9_-])`, 'g')
+      if (!exactToken.test(guarded)) continue
+      exactToken.lastIndex = 0
+      guarded = guarded.replace(exactToken, (_match, before) => `${before}${marker}`)
+    } else {
+      if (!guarded.includes(value)) continue
+      guarded = guarded.split(value).join(marker)
+    }
+    guards.push(value)
+  }
+  return {
+    text: guarded,
+    restore(value) {
+      return asString(value).replace(/\u0000PL(\d+)\u0000/g, (_match, index) => guards[Number(index)] || '')
+    },
+  }
+}
+
+/** 后处理三步：规范化 + 清违规 + 删泛称；用户提供的字面片段先保护再还原。 */
+export function finalizeText(text, family, rules, opts = {}) {
+  const source = asString(text)
+  const sourceTrimmed = source.trim()
+  // Parse structured Layout before inserting NUL guards; guarded JSON is not valid JSON.
+  if (family?.kind === 'NL+layout' && sourceTrimmed.startsWith('{') && sourceTrimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(sourceTrimmed)
+      if (obj.summary && Array.isArray(obj.items)) return sourceTrimmed
+    } catch { /* malformed JSON continues through guarded cleanup and validation */ }
+  }
+  const guarded = guardLiterals(text, opts.preserveTokens)
+  if (family?.kind === 'Nibbles') return guarded.restore(cleanNibbles(guarded.text))
   // Layout JSON 一类的结构化输出不能过词法清洗：
   // separator 会把 abs_centralized 改成 "abs centralized"，
   // 删泛称会把 JSON 里的 caption 片段误当标签删掉。
-  const trimmed = asString(text).trim()
+  const trimmed = guarded.text.trim()
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
       const obj = JSON.parse(trimmed)
       // Layout 的画内文字可包含 URL、换行、@ 或 BREAK；不能把 JSON 当作标签流切分。
-      if (family?.kind === 'NL+layout' && obj.summary && Array.isArray(obj.items)) return trimmed
-      return stripForbidden(trimmed, rules && rules.wording)
+      if (family?.kind === 'NL+layout' && obj.summary && Array.isArray(obj.items)) return guarded.restore(trimmed)
+      return guarded.restore(stripForbidden(trimmed, rules && rules.wording))
     } catch { /* 不是合法 JSON，走常规清洗 */ }
   }
-  let s = normalizeSeparators(stripForbidden(text, rules && rules.wording), family)
+  let s = normalizeSeparators(stripForbidden(guarded.text, rules && rules.wording), family)
   s = dropRedundantGeneric(s)
-  return stripQualityAndSafety(s)
+  const cleanLabels = opts.cleanLabels ?? stripQualityAndSafety
+  return guarded.restore(cleanLabels(s))
 }
 
 // ── 长度预算 ────────────────────────────────────────────────────────────────
@@ -606,16 +670,36 @@ export function styleFor(family, mode) {
  */
 export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   const f = family || {}
+  const candidatePlan = opts.promptPlan || null
+  const promptPlan = candidatePlan
+    && (candidatePlan.family === 'moss' || candidatePlan.familyKind === 'NL+layout')
+    ? candidatePlan : null
+  const ruleKey = (value) => asString(value).replace(/\s+/g, ' ').trim().toLowerCase()
+  const planRules = new Map()
+  for (const entry of promptPlan?.rulePlan || []) {
+    const key = ruleKey(entry.originalText || entry.text)
+    if (!planRules.has(key)) planRules.set(key, [])
+    planRules.get(key).push(entry)
+  }
+  const plannedRuleTexts = (value) => {
+    const entries = planRules.get(ruleKey(value))
+    // 未识别的规则保守保留；拆分规则按原句归组，只拼装保留的子句。
+    return entries
+      ? entries.filter((entry) => entry.decision !== 'trim').map((entry) => asString(entry.text))
+      : [asString(value)]
+  }
   const bbox = opts.bboxStyle === true && f.kind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
   const lock = mode === 'iterate' && f.kind === 'NL+layout' && opts.layoutLock
-  const keepTags = mode === 'iterate' && f.kind === 'NL+layout' && opts.layoutTags
+  const layoutIteration = mode === 'iterate' && f.kind === 'NL+layout' && opts.requireLayout === true
+  const keepTags = mode === 'iterate' && f.kind === 'NL+layout' && (opts.layoutTags?.hasTags ?? opts.layoutTags)
+  const preserveLayoutText = mode === 'iterate' && f.kind === 'NL+layout' && opts.layoutTags?.hasText === true
   const fixed = bbox && (opts.draftSize || opts.targetSize)
   const lines = [
     '你是一位视觉设计师与 AI 绘图提示词工程师，服务对象是本地 ComfyUI / 独立出图工作流。',
     `目标模型族：${asString(f.label)}（提示词范式：${KIND_TEXT[asString(f.kind)] || '标签流'}）`,
     '',
     '【输出方式（全程有效，优先级最高）】你的回复必须且只能是一个 JSON 对象：'
-    + (bbox || lock ? '{"positive": {...}, ' : '{"positive": "...", ') + '"params": {...}, "notes": [...], '
+    + (bbox || lock || layoutIteration ? '{"positive": {...}, ' : '{"positive": "...", ') + '"params": {...}, "notes": [...], '
     + '"characterTag": "...", "copyrightTag": "..."}。'
     + '不要输出 markdown、设计文档、HTML/SVG 代码、ASCII 示意图或任何解释文字；'
     + '提示词正文只写入 positive。所有模型和任务都只编写正向提示词，禁止在任何字段附加负面词或压制词列表。'
@@ -623,13 +707,23 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     '',
     '该模型族的硬性规则（必须严格遵守）：',
   ]
+  if (promptPlan) {
+    lines.push(`【工作台提示计划】场景=${asString(promptPlan.scene) || 'unknown'}；艺术强度=${asString(promptPlan.intensity) || 'balanced'}；`
+      + (promptPlan.softBudget === null || promptPlan.softBudget === undefined
+        ? '本轮不设普通正文软预算；Layout 独立。'
+        : `普通正文软目标约 ${promptPlan.softBudget} 个应用估算 token，仅作告警。`))
+    lines.push('仅裁剪未标记为硬约束的场景无关/泛化规则；用户正文、触发词、LoRA/权重、画内文字与输出形态契约不得裁剪。')
+  }
   for (const [i, r] of (Array.isArray(f.rules) ? f.rules : []).entries()) {
     // 已锁定的 Layout 不是新草稿：不再提示选形态、重新标框或放大文字框。
-    if (lock && /^【(?:按任务选形态|Layout 坐标|尺寸约束|排版自检|交付)/.test(asString(r))) continue
+    if ((lock && /^【(?:按任务选形态|Layout 坐标|尺寸约束|排版自检|交付)/.test(asString(r)))
+        || (layoutIteration && /^【按任务选形态/.test(asString(r)))) continue
     if (keepTags && asString(r).startsWith('【tag 串顺序】')) continue // 不是重新生成 tag 串
-    const rule = fixed && asString(r).startsWith('【尺寸约束】')
-      ? `【尺寸约束】草稿和 params.size 均使用 ${fixed}，按此像素网格标框。最终出图尺寸由工作台处理。` : asString(r)
-    lines.push(`  ${i + 1}. ${rule}`)
+    for (const text of plannedRuleTexts(r)) {
+      const rule = fixed && text.startsWith('【尺寸约束】')
+        ? `【尺寸约束】草稿和 params.size 均使用 ${fixed}，按此像素网格标框。最终出图尺寸由工作台处理。` : text
+      lines.push(`  ${i + 1}. ${rule}`)
+    }
   }
 
   // 共享块（Anima 与 Krea2 同属 Qwen 系编码器，方法论共通）
@@ -639,7 +733,9 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     if (!blk || bn === '_comment') continue
     lines.push('')
     lines.push(`【共享规范：${asString(blk.label) || bn}】`)
-    for (const r of (Array.isArray(blk.rules) ? blk.rules : [])) lines.push(`  - ${asString(r)}`)
+    for (const r of (Array.isArray(blk.rules) ? blk.rules : [])) {
+      for (const text of plannedRuleTexts(r)) lines.push(`  - ${text}`)
+    }
   }
 
   lines.push('')
@@ -675,6 +771,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     lines.push('本次任务【按反馈迭代】：在上一版提示词基础上，按用户的新要求精确修改。')
     lines.push('未被要求改动的画面设定保持；角色触发词、LoRA 标记和画内引用文字逐字保留。允许重新组织句子与合并同义表达，只改变用户指明的画面事实。')
     if (keepTags) lines.push(LAYOUT_TAG_INSTRUCTION)
+    if (preserveLayoutText) lines.push('【保留画内文字】上一版各 label=text 项的 text 字段逐字保留；只有用户明确指出要改哪一项文字时才允许改对应 text，不将质量词或风格触发词写入 text。')
     else if (f.kind !== 'Nibbles') lines.push('【禁止加质量词与安全标签】迭代时不要把 masterpiece / best quality / highres / score_* '
       + '或 safe / nsfw 加回正面。')
     lines.push('在 notes 中说明这一轮改了什么。')
@@ -682,7 +779,7 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     // 实测：上一版是纯标签时，模型会跟着只输出标签，丢掉本族要求的自然语言段。
     // 因为规则里「后半段必须自然语言」与「未被要求改动的部分原样保留」冲突时，
     // 模型选择了后者。这里必须说清：形态按族规范补齐，内容按用户要求保留。
-    if (!lock) lines.push('【形态必须按族规范，不能跟着上一版走】「原样保留」指的是画面内容与设定，'
+    if (!lock && !layoutIteration) lines.push('【形态必须按族规范，不能跟着上一版走】「原样保留」指的是画面内容与设定，'
       + '不是提示词的书写形态。无论上一版长什么样，输出都必须符合本族规定的结构'
       + `（${asString(f.order)}）。`
       + (asString(f.kind) === 'tag+NL'
@@ -699,6 +796,9 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     if (budget !== null) lines.push('超限文本只是待优化的中间稿：重新整合画面事实、替换重复表述，再检查长度，直到完整最终正文进入预算；不要建议用户自行删减，也不要以超限为由停止优化。')
   } else {
     lines.push('本次任务【按需求生成】：依据用户描述产出可直接出图的完整提示词，内容要具体（构图/姿势/服装/表情/光线/背景），不要空泛。')
+  }
+  if (layoutIteration && !lock) {
+    lines.push('【延续原 Layout 形态】上一版是完整 MOSS Layout；除非用户明确要求改成普通英文描述，否则本轮仍输出完整有效的 Layout JSON。几何未锁定时，可按本轮反馈修改框、位置或数量，但必须保留 Layout schema、合法坐标与逐项文字归属。')
   }
   if (bbox) {
     lines.push('【本次形态：MOSS bbox · Layout JSON】用户已明确选择 Layout，覆盖自动形态选择；positive 必须是含 summary 和 items 的 Layout 草稿对象。'
@@ -719,8 +819,10 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
     + '(质量词:1.x) 这类。质量由具体的视觉描述体现，不靠堆砌评价词。')
   lines.push('2. 正向提示词**不要写安全标签**：不写 safe / sensitive / nsfw / explicit / '
     + 'rating:general 这类分档标签。')
-  if (f.kind !== 'Nibbles') lines.push('3. ' + (keepTags ? '原有 @ 风格触发词不是画师署名，不受画师禁令影响。' : '')
-    + '绝对不要输出画师标签：不要写 artist:名字、@名字、@[a|b] 混合语法，也不要写任何画师名。'
+  const userTriggers = [...new Set((Array.isArray(opts.preserveTokens) ? opts.preserveTokens : []).filter(token => /^@[A-Za-z0-9_.-]+$/.test(token)))]
+  if (f.kind !== 'Nibbles') lines.push('3. ' + (keepTags || userTriggers.length ? '原有 @ 风格触发词不是画师署名，不受画师禁令影响。' : '')
+    + '绝对不要新增画师标签：不要写 artist:名字、@[a|b] 混合语法，也不要写未由用户提供的 @名字或任何画师名。'
+    + (userTriggers.length ? `本次仅允许并必须逐字保留用户原有触发词：${userTriggers.join(', ')}。` : '')
     + '（本族规则原文若对某几个世界级厂牌/殿堂大师名另有白名单规定，以原文为准；白名单外的个人画师名一律不写。）')
   lines.push('4. 绝对不要使用 BREAK、BREAK 分段、// 注释等流水线语法；输出必须是纯提示词文本。')
   if (f.kind === 'Nibbles') {
@@ -738,21 +840,23 @@ export function buildSystem(family, mode, rules, extraNote, opts = {}) {
   lines.push('【再次强调输出方式】只输出一个 JSON 对象，不要解释文字，不要 markdown 代码块，'
     + '不要设计文档，不要 SVG/HTML/ASCII 示意图。格式：')
   lines.push((lock ? '{"positive": {"bbox_coord_space": "abs_centralized", "bbox_format": "yxyx", "summary": {...}, "items": [...]},'
-    : bbox ? '{"positive": {"width": ..., "height": ..., "bbox_coord_space": "abs", "bbox_format": "xyxy", "summary": {...}, "items": [...]},' : '{"positive": "最终正向提示词",')
+    : layoutIteration ? '{"positive": {"summary": {...}, "items": [...]},'
+      : bbox ? '{"positive": {"width": ..., "height": ..., "bbox_coord_space": "abs", "bbox_format": "xyxy", "summary": {...}, "items": [...]},' : '{"positive": "最终正向提示词",')
     + ' "params": {"steps": "", "cfg": "", "sampler": "", "size": ""}, "notes": ["不超过 3 条中文要点"],'
     + ' "characterTag": "画面主要角色的 danbooru 标签（无角色留空）", "copyrightTag": "作品名的 danbooru 标签（无作品留空）"}')
   return lines.join('\n')
 }
 
 /** Layout 结构放入用户消息，避免上游模型忽略长系统提示后自创 schema。 */
-export function layoutInstruction() {
+export function layoutInstruction({ preserveExisting = false } = {}) {
   return '【MOSS Layout 结构验收】需要 Layout 时，positive 放单行草稿 JSON 字符串；'
     + '根字段只能为 width、height、bbox_coord_space="abs"、bbox_format="xyxy"、summary、items。'
     + 'summary 必须包含 caption（英文全局描述），可含 meta（字符串数组）、canvas（single/multi_panel/collage）、palette（字符串数组）。'
     + 'items 是非空扁平数组，每项必须有 label（object/character/text）、caption（英文可见内容）、bbox（实际像素 [x1,y1,x2,y2]）；'
     + '可含 text、tags、palette；label=text 时 text 必填。不要使用 type、elements、children 或 background 字段。'
     + 'width/height 用用户指定的画布尺寸，params.size 写为 WIDTHxHEIGHT；坐标换算交给工具。'
-    + '用户需要普通 caption 或 tag 串时保持该形态，不强制转成 Layout。'
+    + (preserveExisting ? '上一版已是 Layout，除非用户明确要求改成普通描述，本轮继续输出完整 Layout JSON。'
+      : '用户需要普通 caption 或 tag 串时保持该形态，不强制转成 Layout。')
 }
 
 const LAYOUT_TAG_INSTRUCTION = '【保留 Layout 原标签】逐字段、按原顺序照抄上一版的质量词、@ 风格触发词和权重，包括大小写、下划线、括号与数值。'
@@ -766,14 +870,41 @@ export function layoutLockInstruction(lock) {
     + (lock.size ? `画布固定为 ${lock.size}，原样填入 params.size。` : '原尺寸未知，params.size 留空。')
 }
 
+// 只省略系统消息已经承担的分段要求。自定义规则可能沿用标题却删掉某一段或段数例外。
+const mossParagraphAnchors = [
+  '2–4 个自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段）',
+  '第 1 段写媒介画幅、主体身份数量与外层可见闭合穿着',
+  '第 2 段绑定关键动作、左右手/物体接触面、视线目标与支撑承重',
+  '第 3 段组织主体位置、前中后景空间关系与构图留白',
+  '第 4 段写当前媒介内有来源的光色方向与已有材质表面响应',
+  '简短场景可合为 2–3 段',
+]
+
+function hasMossParagraphs(args, mode) {
+  const plan = args.promptPlan
+  // 复用普通 caption 判定，显式标签请求的 mossChecks 为空。
+  if (mode !== 'gen' || !args.mossChecks || args.bboxStyle || args.familyKind !== 'NL+layout'
+      || plan?.family !== 'moss' || plan.mode !== 'gen' || plan.layoutIndependent) return false
+  const rule = plan.rulePlan?.find(r => r.source === 'moss:rules' && r.text.startsWith('【caption 信息顺序与分段】'))
+  return rule?.decision === 'keep' && rule.hard && mossParagraphAnchors.every(anchor => rule.text.includes(anchor))
+}
+
 /** 拼装用户消息。 */
 export function buildUser(args, mode) {
   const parts = []
   const bbox = args.bboxStyle === true && args.familyKind === 'NL+layout' && (mode === 'gen' || mode === 'reverse')
   const lock = mode === 'iterate' && args.familyKind === 'NL+layout' && args.layoutLock
+  const layoutIteration = mode === 'iterate' && args.familyKind === 'NL+layout' && args.requireLayout === true
+  const preserveLayoutText = mode === 'iterate' && args.familyKind === 'NL+layout' && args.layoutTags?.hasText === true
   if (mode === 'gen') {
     parts.push(`需求描述：${asString(args.brief).trim()}`)
-    if (asString(args.base).trim()) parts.push(`必须包含的基底词/触发词：${asString(args.base).trim()}`)
+    if (asString(args.base).trim()) {
+      const label = args.mossChecks
+        ? '必须保留基底内容和触发词；独立质量标签按输出禁令省略，notes 不得声称保留已省略的标签。原始输入'
+        : '必须包含的基底词/触发词'
+      parts.push(`${label}：${asString(args.base).trim()}`)
+    }
+    if (args.mossChecks?.instruction) parts.push(args.mossChecks.instruction)
     if (asString(args.refTags).trim()) parts.push(`参考标签（按需取用，可精简）：${asString(args.refTags).trim()}`)
     if (asString(args.refDesc).trim()) parts.push(`参考画面描述（按需取用）：${asString(args.refDesc).trim()}`)
   } else if (mode === 'refine') {
@@ -799,6 +930,7 @@ export function buildUser(args, mode) {
       parts.push('【排版提醒】上一版是单段密集英文长文。本轮在保留原有设定与按反馈修改的同时，请在 JSON 的 positive 字符串内写入 \\n\\n（空行）按视觉职责重组为 2–4 个清晰自然段，不加段标题或序号，不新增未要求的物件。')
     }
     parts.push(`本轮修改要求：\n${asString(args.feedback).trim()}`)
+    if (layoutIteration && !lock) parts.push('【形态约束】当前输入是完整 Layout JSON；几何锁已关闭只表示允许按反馈改变几何，不代表可以降级为散文。除非明确要求改成普通英文描述，本轮必须返回完整 Layout JSON。')
     const budget = promptBudget({ kind: famKind }, mode, cur)
     if (budget !== null) parts.push(`【本轮长度预算】当前正向约 ${measureLength(cur, { kind: famKind })?.value || 0} token；完整修改后的 positive 必须 ≤ ${budget} 个应用估算 token（英文约 ${Math.floor(budget / 1.45)} 词）。保留上一版设定和本次修改，重写为一份完整最终状态；合并同义句、标签与重复的否定清单，不机械追加、不截断。`)
   } else if (mode === 'reverse') {
@@ -808,7 +940,8 @@ export function buildUser(args, mode) {
     if (asString(args.note).trim()) parts.push(`额外要求：${asString(args.note).trim()}`)
   }
   if (asString(args.hardNote).trim()) parts.push(`【用户硬约束】${asString(args.hardNote).trim()}`)
-  parts.push(qualityDirection({ ...args, bboxStyle: bbox || Boolean(lock) }, mode))
+  const systemParagraphs = hasMossParagraphs(args, mode)
+  parts.push(qualityDirection({ ...args, bboxStyle: bbox || Boolean(lock), systemParagraphs }, mode))
   if (args.familyKind === 'tag+NL') {
     parts.push('【positive 形态验收】必须用英文。第一行写逗号分隔的基础标签；真换行后写 2–3 句完整英文自然语言，保留动作、外观、环境和光影。不得只写标签，不得将中文需求照抄成标签。notes 可以中文。')
   } else if (args.familyKind === 'NL') {
@@ -816,12 +949,18 @@ export function buildUser(args, mode) {
   } else if (args.familyKind === 'NL+layout') {
     if (lock) {
       parts.push(layoutLockInstruction(lock))
+    } else if (layoutIteration) {
+      parts.push(layoutInstruction({ preserveExisting: true }))
     } else if (bbox) {
       parts.push(bboxInstruction(args.targetSize))
     } else if (mode === 'reverse' && !args.allowLayout) {
       parts.push('【positive 形态验收】本次只输出普通英文画面描述（2–4 个职责清晰的自然段，在 JSON 的 positive 字符串内直接写入 \\n\\n 空行分隔，不加段标题、序号或列表符）；严禁输出 Layout JSON（不要写 width/height/bbox_coord_space/items）或 [bbox:x1,y1,x2,y2] 区域段，不用标签列表；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
     } else {
-      parts.push('【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；按实际信息量分 2–4 个职责清晰的自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），在 JSON 的 positive 字符串内直接写入 \\n\\n（空行）分隔自然段，禁止加段标题、序号或列表符；只深化既有元素的可见细节，不新增未要求的道具或特效，不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
+      const paragraphs = systemParagraphs ? '按系统分段规则'
+        : '按实际信息量分 2–4 个职责清晰的自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段）'
+      parts.push(`【positive 形态验收】普通 MOSS 场景用完整英文画面描述，不用标签列表；${paragraphs}，`
+        + '在 JSON 的 positive 字符串内直接写入 \\n\\n（空行）分隔自然段，禁止加段标题、序号或列表符；只深化既有元素的可见细节，'
+        + (systemParagraphs ? '' : '不新增未要求的道具或特效，') + '不点名被不透明层完全遮挡的不可见部位。notes 可以中文。')
       parts.push(layoutInstruction())
     }
   }
@@ -829,11 +968,16 @@ export function buildUser(args, mode) {
   // 或自创一套 poster schema）。实测有效的双锚写法：
   //   ① 系统提示首尾各锚一次「只输出 JSON 信封」；
   //   ② 用户消息末尾把「positive 放什么」说破——只说"输出 JSON"它会自创 schema。
+  if (Array.isArray(args.preserveTokens) && args.preserveTokens.length) {
+    parts.push('【用户字面片段】以下原有词法片段必须逐字保留（不得改大小写、下划线、权重、括号或标点），除非本轮修改要求明确指向其中某项：'
+      + args.preserveTokens.join('；'))
+  }
+  if (preserveLayoutText) parts.push('【画内文字保护】所有原 Layout items[].text 字段必须逐字保留，除非本轮修改要求明确指向对应文字项。')
   if (args.formatRepair) parts.push(asString(args.formatRepair))
-  if (mode === 'iterate' && args.familyKind === 'NL+layout' && args.layoutTags) parts.push(LAYOUT_TAG_INSTRUCTION)
+  if (mode === 'iterate' && args.familyKind === 'NL+layout' && args.layoutTags?.hasTags) parts.push(LAYOUT_TAG_INSTRUCTION)
   parts.push('【输出提醒】只输出系统提示里约定的那个 JSON 对象，不要 JSON 之外的任何文字。'
     + 'positive 字段放最终提示词正文（按目标模型族的形态：'
-    + (lock ? '原 Layout 对象，只更新文字' : bbox ? 'MOSS Layout 草稿对象，使用 abs / xyxy 像素框' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
+     + (lock ? '原 Layout 对象，只更新文字' : layoutIteration ? '完整 MOSS Layout JSON（几何可按反馈改变）' : bbox ? 'MOSS Layout 草稿对象，使用 abs / xyxy 像素框' : (mode === 'reverse' && args.familyKind === 'NL+layout' && !args.allowLayout) ? '普通英文多段描述（不要写 Layout JSON 或 [bbox:...]）' : 'caption 散文 / tag 串 / 单行 Layout 草稿 JSON 字符串') + '），'
     + 'params 放 steps / cfg / sampler / size，notes 放不超过 3 条中文要点。')
   return parts.join('\n\n')
 }

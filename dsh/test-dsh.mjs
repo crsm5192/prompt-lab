@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { apply, inject, STATE_DOMAIN_SPEC } from './host.js'
+import { apply, inject, resolveVlmConnection, STATE_DOMAIN_SPEC } from './host.js'
 import { buildClient, checkSyntax } from './build-client.mjs'
 
 const OWNER = { principal: { kind: 'owner' } }
@@ -712,6 +712,134 @@ test('settings, model listing and VLM settings use the local mock and never expo
   assert.equal(vlmModels.ok, true)
   assert.ok(vlmModels.models.some((model) => model.id === 'vlm-model'))
   assert.equal(f.credentials.map.get('DSH_PROMPT_LAB_VLM_KEY'), undefined)
+})
+
+test('VLM resolver aligns with web: shared inherits text connection/models, keeps VLM tls/default/reasoning/timeout', () => {
+  const own = {
+    useTextService: true,
+    baseURL: 'http://127.0.0.1:9/v1',
+    apiKey: 'vlm-only-key',
+    apiKeyEnv: 'VLM_ENV',
+    userAgentMode: 'vlm-ua',
+    tlsMode: 'allowSelfSigned',
+    defaultModel: 'vlm-default',
+    models: [{ id: 'vlm-only' }],
+    reasoningEffort: 'high',
+    timeoutSeconds: 75,
+  }
+  const text = {
+    baseURL: 'http://127.0.0.1:8/v1',
+    apiKey: 'text-only-key',
+    apiKeyEnv: 'TEXT_ENV',
+    userAgentMode: 'prompt-lab',
+    tlsMode: 'verify',
+    defaultModel: 'text-default',
+    models: [{ id: 'text-a' }, { id: 'text-b' }],
+    reasoningEffort: 'auto',
+    timeoutSeconds: 180,
+  }
+
+  const shared = resolveVlmConnection(own, text)
+  assert.equal(shared.useTextService, true)
+  assert.equal(shared.baseURL, text.baseURL)
+  assert.equal(shared.apiKey, text.apiKey)
+  assert.equal(shared.apiKeyEnv, text.apiKeyEnv)
+  assert.equal(shared.userAgentMode, text.userAgentMode)
+  assert.deepEqual(shared.models, text.models)
+  assert.equal(shared.tlsMode, own.tlsMode)
+  assert.equal(shared.defaultModel, 'vlm-default')
+  assert.equal(shared.reasoningEffort, 'high')
+  assert.equal(shared.timeoutSeconds, 75)
+
+  const fallbackModel = resolveVlmConnection({ ...own, defaultModel: '' }, text)
+  assert.equal(fallbackModel.defaultModel, 'text-default')
+  assert.deepEqual(fallbackModel.models, text.models)
+
+  const independent = resolveVlmConnection({ ...own, useTextService: false }, text)
+  assert.equal(independent.useTextService, false)
+  assert.equal(independent.baseURL, own.baseURL)
+  assert.equal(independent.apiKey, own.apiKey)
+  assert.equal(independent.apiKeyEnv, own.apiKeyEnv)
+  assert.deepEqual(independent.models, own.models)
+  assert.equal(independent.tlsMode, own.tlsMode)
+  assert.equal(independent.defaultModel, 'vlm-default')
+  assert.equal(independent.reasoningEffort, 'high')
+  assert.equal(independent.timeoutSeconds, 75)
+  assert.equal(independent.userAgentMode, text.userAgentMode)
+
+  const forced = resolveVlmConnection({ ...own, useTextService: false, defaultModel: '' }, text, { forceShared: true })
+  assert.equal(forced.useTextService, true)
+  assert.equal(forced.baseURL, text.baseURL)
+  assert.deepEqual(forced.models, text.models)
+  assert.equal(forced.defaultModel, 'text-default')
+})
+
+test('vlm/models preview switches from independent to shared text service; shared VLM calls use text connection', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t)
+  const textKey = fakeKey('text')
+  const vlmKey = fakeKey('vlm')
+  const deadBase = 'http://127.0.0.1:1/v1'
+  ok(await f.call('settings', {
+    baseURL: f.mock.chatBase,
+    apiKey: textKey,
+    defaultModel: 'text-model',
+    models: [{ id: 'text-model' }, { id: 'vlm-model' }],
+    userAgentMode: 'prompt-lab',
+    tlsMode: 'verify',
+  }), 'save text settings')
+
+  const savedIndependent = ok(await f.call('vlm/settings', {
+    useTextService: false,
+    baseURL: deadBase,
+    apiKey: vlmKey,
+    defaultModel: '',
+    reasoningEffort: 'low',
+    timeoutSeconds: 75,
+    tlsMode: 'allowSelfSigned',
+  }), 'save independent vlm settings')
+  assert.equal(savedIndependent.settings.useTextService, false)
+  assert.equal(savedIndependent.probe.ok, false)
+
+  // 未保存的“共用”预览：必须立即走文本服务，不能仍按已保存的独立配置取模型。
+  const sharedPreview = ok(await f.call('vlm/models', { useTextService: true }), 'shared preview models')
+  assert.ok(sharedPreview.models.some((m) => m.id === 'text-model'))
+  assert.equal(f.mock.state.modelTraffic.at(-1).auth, 'Bearer ' + textKey)
+  assert.match(f.mock.state.modelTraffic.at(-1).ua || '', /^PromptLab\//)
+
+  // 未保存的“独立”预览：仍走 VLM 自己的连接与密钥，不回退文本服务。
+  const independentPreview = ok(await f.call('vlm/models', {
+    useTextService: false, baseURL: f.mock.chatBase, apiKey: vlmKey, userAgentMode: 'prompt-lab',
+  }), 'independent preview models')
+  assert.ok(independentPreview.models.some((m) => m.id === 'vlm-model'))
+  assert.equal(f.mock.state.modelTraffic.at(-1).auth, 'Bearer ' + vlmKey)
+
+  const deadPreview = await f.call('vlm/models', { useTextService: false })
+  assert.equal(deadPreview.ok, false, 'independent preview must not silently use text service')
+
+  // 保存为共用后：实际 VLM 调用使用文本连接/密钥，默认模型优先 VLM，reasoning 用 VLM。
+  const savedShared = ok(await f.call('vlm/settings', {
+    useTextService: true, defaultModel: '', reasoningEffort: 'low', timeoutSeconds: 75, tlsMode: 'allowSelfSigned',
+  }), 'save shared vlm settings')
+  assert.equal(savedShared.settings.useTextService, true)
+  assert.equal(savedShared.probe.ok, true)
+
+  ok(await f.call('reverse', { family: 'anima', engine: 'vlm', imageB64: pngB64() }), 'shared vlm reverse')
+  let req = f.mock.state.requests.at(-1)
+  assert.equal(req.body.model, 'text-model')
+  assert.equal(req.body.reasoning_effort, 'low')
+  assert.equal(req.auth, 'Bearer ' + textKey)
+  assert.match(req.ua || '', /^PromptLab\//)
+
+  ok(await f.call('vlm/settings', { useTextService: true, defaultModel: 'vlm-model', reasoningEffort: 'high' }), 'save vlm default model')
+  ok(await f.call('reverse', { family: 'anima', engine: 'vlm', imageB64: pngB64() }), 'shared vlm reverse with own default')
+  req = f.mock.state.requests.at(-1)
+  assert.equal(req.body.model, 'vlm-model')
+  assert.equal(req.body.reasoning_effort, 'high')
+  assert.equal(req.auth, 'Bearer ' + textKey)
+
+  const echoed = JSON.stringify([sharedPreview, independentPreview, savedShared])
+  assert.equal(echoed.includes(textKey), false)
+  assert.equal(echoed.includes(vlmKey), false)
 })
 
 test('probe reports local LLM, VLM and WD14 health with booru/viking disabled', { timeout: 20000 }, async (t) => {

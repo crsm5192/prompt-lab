@@ -96,6 +96,10 @@ t('删 @ 前缀', () => {
   const r = stripForbidden('1girl, @someone, smile', merged.wording)
   assert(!r.includes('@someone'))
 })
+t('删 @ token 保留内部 . / - 并清理悬空标点', () => {
+  eq(stripForbidden('A lamp, @other.artist-painter.', merged.wording), 'A lamp.')
+  eq(stripForbidden('@other.artist, A lamp.', merged.wording), 'A lamp.')
+})
 t('删 BREAK', () => {
   const r = stripForbidden('a BREAK b', merged.wording)
   assert(!r.includes('BREAK'))
@@ -117,6 +121,78 @@ t('普通图也不补 safe', () => {
 t('finalizeText 不再追加安全标签', () => {
   const r = finalizeText('1girl, smile', fam('anima'), merged, '')
   assert(!/,\s*(safe|sensitive|nsfw|explicit)$/.test(r), r)
+})
+t('finalizeText 只保护本次用户提供的字面片段，不放行新画师标签', () => {
+  const literals = ['@tnari_style', '<lora:my_style:0.8>', '(long_hair:1.5)', 'my_oc', '"COFFEE BREAK // DAY"']
+  const input = '@tnari_style, <lora:my_style:0.8>, (long_hair:1.5), my_oc, a sign reads "COFFEE BREAK // DAY", @other_artist, BREAK'
+  const output = finalizeText(input, fam('anima'), merged, { preserveTokens: literals })
+  for (const token of literals) assert.ok(output.includes(token), token + ' was changed')
+  assert.doesNotMatch(output, /@other_artist|, BREAK(?:,|$)/)
+  const ordinary = finalizeText(input, fam('anima'), merged)
+  assert.doesNotMatch(ordinary, /@other_artist|@tnari_style|COFFEE BREAK|my_oc/)
+  assert.match(ordinary, /my oc/)
+})
+t('Layout JSON 在插入字面占位符前解析，@ token 不按子串保护', () => {
+  const layout = JSON.stringify({ bbox_coord_space: 'abs_centralized', bbox_format: 'yxyx',
+    summary: { caption: 'A shop sign reads OPEN_24H.' },
+    items: [{ label: 'text', caption: 'A shop sign.', text: 'OPEN_24H', bbox: [-10, -10, 10, 10] }] })
+  const out = finalizeText(layout, fam('moss'), merged, { preserveTokens: ['bbox_coord_space', 'OPEN_24H'] })
+  eq(out, layout)
+  assert.doesNotThrow(() => JSON.parse(out))
+  const guarded = finalizeText('@tnari_style_painter, @tnari_style, A lamp.', fam('anima'), merged,
+    { preserveTokens: ['@tnari_style'] })
+  assert.doesNotMatch(guarded, /@tnari_style_painter/)
+  assert.match(guarded, /@tnari_style(?:,|\s|$)/)
+})
+t('exact @ token 不把 - / . 扩展当边界，正常标点后仍保护', () => {
+  for (const variant of ['@tnari_style-painter', '@tnari_style.painter']) {
+    const out = finalizeText(`A white porcelain lamp sits on a wooden desk, ${variant}.`, fam('moss'), merged,
+      { preserveTokens: ['@tnari_style'] })
+    eq(out, 'A white porcelain lamp sits on a wooden desk.', variant)
+  }
+  for (const tail of ['.', ',', ';', ')', '!']) {
+    const input = `A white porcelain lamp sits on a wooden desk, @tnari_style${tail}`
+    const out = finalizeText(input, fam('moss'), merged, { preserveTokens: ['@tnari_style'] })
+    assert.ok(out.includes(`@tnari_style${tail}`), `${tail}: ${out}`)
+  }
+  const mixed = finalizeText('@tnari_style-painter, @tnari_style.painter, @tnari_style, A lamp.', fam('moss'), merged,
+    { preserveTokens: ['@tnari_style'] })
+  eq(mixed, '@tnari_style, A lamp.')
+})
+t('exact @ token 连续多点扩展不被误保护，句末省略号保留准确 token 与标点', () => {
+  for (const variant of ['@tnari_style..painter', '@tnari_style...painter', '@tnari_style....painter']) {
+    const out = finalizeText(`A white porcelain lamp sits on a wooden desk, ${variant}.`, fam('moss'), merged,
+      { preserveTokens: ['@tnari_style'] })
+    eq(out, 'A white porcelain lamp sits on a wooden desk.', variant)
+  }
+  const ellipsis = 'A white porcelain lamp sits on a wooden desk, @tnari_style...'
+  eq(finalizeText(ellipsis, fam('moss'), merged, { preserveTokens: ['@tnari_style'] }), ellipsis)
+  const ellipsisWithWord = 'A white porcelain lamp sits on a wooden desk, @tnari_style... then silence.'
+  eq(finalizeText(ellipsisWithWord, fam('moss'), merged, { preserveTokens: ['@tnari_style'] }), ellipsisWithWord)
+  const wrapped = 'A white porcelain lamp sits on a wooden desk (@tnari_style).'
+  eq(finalizeText(wrapped, fam('moss'), merged, { preserveTokens: ['@tnari_style'] }), wrapped)
+  eq(finalizeText('A white porcelain lamp sits on a wooden desk (@tnari_style..painter).', fam('moss'), merged,
+    { preserveTokens: ['@tnari_style'] }), 'A white porcelain lamp sits on a wooden desk.')
+  // 独立调用 stripForbidden 时也要整体移除非法扩展，不能只删 base 留下 ..def 碎片。
+  eq(stripForbidden('A lamp, @abc..def.', merged.wording), 'A lamp.')
+  eq(stripForbidden('A lamp, @abc...def.', merged.wording), 'A lamp.')
+  eq(stripForbidden('A lamp (@abc..def).', merged.wording), 'A lamp.')
+  eq(finalizeText('A white porcelain lamp sits on a wooden desk，@tnari_style..painter。', fam('moss'), merged,
+    { preserveTokens: ['@tnari_style'] }), 'A white porcelain lamp sits on a wooden desk。')
+})
+t('非法扩展 token 移除后清理行尾逗号/顿号，保留句末标点、列表逗号与句末省略号 token', () => {
+  const f = fam('moss')
+  const opts = { preserveTokens: ['@abc'] }
+  eq(finalizeText('A lamp, @abc...def', f, merged, opts), 'A lamp')
+  eq(finalizeText('A lamp、@abc...def', f, merged, opts), 'A lamp')
+  eq(finalizeText('A lamp，@abc...def', f, merged, opts), 'A lamp')
+  eq(finalizeText('A lamp, @abc...def.', f, merged, opts), 'A lamp.')
+  eq(finalizeText('A lamp, @abc...def!', f, merged, opts), 'A lamp!')
+  eq(finalizeText('A lamp, @abc...def?', f, merged, opts), 'A lamp?')
+  eq(finalizeText('A lamp, @abc...def, B lamp', f, merged, opts), 'A lamp, B lamp')
+  eq(finalizeText('A lamp, @abc...def,', f, merged, opts), 'A lamp')
+  eq(finalizeText('A lamp, B lamp.', f, merged, opts), 'A lamp, B lamp.')
+  eq(finalizeText('A lamp, @abc...', f, merged, opts), 'A lamp, @abc...')
 })
 t('各族的 qualityPrefix 已全部清空', () => {
   for (const [id, f] of Object.entries(merged.families)) {

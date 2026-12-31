@@ -59,6 +59,14 @@ for (const [text, label] of shouldPass) {
     assert.strictEqual(r.refused, false, `误判为拒答: ${JSON.stringify(text)} (${r.reason}: ${r.matched})`)
   })
 }
+t('自然语言族可关闭标签数量门槛但仍保留拒答检测', () => {
+  const prose = 'A white porcelain lamp lights a small wooden desk. The warm light reveals the grain of the wood.'
+  const accepted = detectRefusal(prose, { minChars: 12, minTags: 0 })
+  assert.equal(accepted.refused, false, accepted.reason)
+  const refused = detectRefusal("I'm sorry, I cannot help with that.", { minChars: 12, minTags: 0 })
+  assert.equal(refused.refused, true, refused.reason)
+  assert.equal(refused.reason, 'refusal-phrase')
+})
 
 console.log('\n[3] 软回避（模型不拒答，但否认画面内容）')
 const softAvoid = [

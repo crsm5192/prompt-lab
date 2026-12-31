@@ -1,9 +1,14 @@
 // 构图偏好只引导未指定的视觉选择；具体场景、动作、机位和画幅始终优先。
 // composition-library.json 保存来源、样本、确认度和使用边界。
+const autoSubjects = '动态重视动作线和运动空间，静物重视形体与留白，建筑重视透视和几何秩序。'
+const autoBalance = '允许有依据的对称或偏置，不固定套居中、三分法或倾斜机位。'
+const mossAutoComposition = `按题材构图：${autoSubjects}${autoBalance}`
+  + '人物目光、接触状态与接触点只在动作段交代。构图段写焦点区域、主体与背景的明暗大形和观者视线路径。'
+
 export const COMPOSITION_MODES = Object.freeze({
   auto: {
     label: '自动艺术构图',
-    instruction: '按题材选择有意图的构图：人物互动重视视线与接触路径，动态重视动作线和运动空间，静物重视形体与留白，建筑重视透视和几何秩序。说明焦点所在区域、主体与背景的明暗大形、视线如何在画面中流动；允许有依据的对称或偏置，不固定套居中、三分法或倾斜机位。',
+    instruction: `按题材选择有意图的构图：人物互动重视视线与接触路径，${autoSubjects}说明焦点所在区域、主体与背景的明暗大形、视线如何在画面中流动；${autoBalance}`,
   },
   preserve: {
     label: '保留已有构图',
@@ -78,13 +83,57 @@ export function isCompositionMode(value) {
   return resolveComposition(value) !== null
 }
 
+// 只替换系统侧仍在提供的重复说明。不能只检查标题：自定义规则可能保留标题而改掉正文。
+const contactAnchors = ['保留用户要求的全部协调动作', '物体哪一处和接触关系', '不强加落地',
+  '肩经肘连到腕与手', '髋经膝连到踝与足', '同一人物的手与脚各只写一次', '不枚举指节']
+
+function contactLines(args, mode, plan) {
+  const intent = args.mossChecks?.contact
+  if (mode === 'gen' && plan?.family === 'moss' && args.familyKind === 'NL+layout' && !args.bboxStyle
+      && !plan.layoutIndependent && (intent === 'single' || intent === 'handoff')) {
+    const shared = (plan.rulePlan || []).filter(r => r.source === 'shared:anatomySpatialDiscipline' && r.decision !== 'trim')
+    if (contactAnchors.every(anchor => shared.some(r => r.text.includes(anchor)))) {
+      const visible = '人物或动物存在时，只写影响动作的可见姿态和接触。'
+      const support = '有支撑时写清支撑处、落脚点与重心；完整肢体按系统要求合写一次。不可见处不猜，出画交代裁切或遮挡；不靠藏手、裁脚或限制动作数量规避。保留指定的局部特写与非现实结构。'
+      if (intent === 'handoff') {
+        return [visible
+          + '动作段先写递方把何物递向谁、哪只手持何处，再写接方哪只手伸向或触及同一物体何处。'
+          + '若两端功能有别，接哪端就让哪端朝向接方；指定的反握、跨越接取或转动优先。'
+          + '同物未必同握点。按原意区分将接、初触和接稳，伸手不等于握稳。'
+          + '协调动作同一帧，关系各写一次。构图不复述或改变动作、接触与朝向。借物件走向、双方间距或背景明暗引导视线，手势各自可辨。'
+          + support + 'notes 以递方、接方标明用手，不凭站位推断，不补正文外细节。']
+      }
+      return [visible
+        + '单手持物时，先写谁用哪只手接触物体哪一处。另一只手可见时，保留它原有的任务，或按原意写清它相对握持点的独立位置，不补第二只握持手。'
+        + '把协调动作放在同一帧，每个关系写一次，构图不复述或改变接触。' + support]
+    }
+  }
+  return [
+    '人物或动物存在时，只为可见且影响动作的部位写清姿态、承重和接触：哪只手持什么、手与物体怎样接触、肢体归属谁、脚或身体由哪里支撑；同一瞬间的动作要物理协调。握持时具体到道具的接触位置，支撑时写清哪只脚踩在哪里、重心落在哪侧；把必要关系合在同一帧中，每个关系只写一次。不用藏手、裁脚、限制动作数量来回避困难；保留用户明确要求的非现实结构。',
+    '【肢体链条与末梢精度】画内有完整人物时，用一次整体锚点交代双臂自肩经肘连到腕与手、双腿自髋经膝连到踝与足，关节连续、无悬空断口；不因怕画坏而整段省略手或脚，出画时说明是景别裁切还是遮挡。同一人物的手与脚各只写一次，写清归属、接触面与承重即可；未指定局部特写时不拆解指节、指甲等末梢细分词元。手脚不可见时不猜测；无人画面不加人体词。',
+  ]
+}
+
+function mossCaptionDirection(systemParagraphs) {
+  const roles = systemParagraphs
+    ? '【MOSS 段落衔接】简短场景可合并后两段。主体介绍不预设握持或接触。有动作时，姿态、握点、手势、接触状态和物件朝向只在动作段交代一次。'
+      + '构图沿用既定关系，借主体间距、空间层次和留白把观者视线引向焦点；引导线只表示观看路径，不决定实际位置或接触点。'
+      + '光色写清光源方向、已有材质受光差异与整体色调，不新增动作或改变空间关系。'
+    : '【MOSS 主体与关系优先】普通场景默认完整英文画面描述，按视觉职责分 2–4 个自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），段间在 JSON 的 positive 字符串内写入 \\n\\n（空行）分隔：第 1 段定调媒介画幅、主体身份数量与外层可见闭合服饰；第 2 段绑定关键动作、左右手/物体接触面、承重支撑与视线；第 3 段组织主体位置、前中后景空间关系与构图留白；第 4 段写有来源的光源方向、已有材质受光差异与整体色调（简短场景可将后两段合并）。'
+  return roles + '详略只深化既有或场景必需元素的剪裁、纹理、空间与光色，严禁为凑段落新增未要求的道具、装饰、人物或特效；用户明确要求展开时把既有维度的视觉细节写足，不得压回一两句。同一事实只写一次，不为高级感逐个展开头、手、脚、镜头参数和材质自检表。'
+}
+
 export function qualityDirection(args = {}, mode = 'gen') {
   const key = resolveComposition(args.composition) || 'auto'
   const selected = COMPOSITION_MODES[key]
+  const promptPlan = args.promptPlan && typeof args.promptPlan === 'object'
+    && (args.familyKind === 'NL+layout' || args.promptPlan.family === 'moss')
+    ? args.promptPlan : null
+  const scene = String(promptPlan?.scene || 'unknown')
+  const nonHumanScene = scene === 'no-person' || scene === 'still-life'
   const lines = [
     '【画面精度与艺术设计】明确的身份、数量、服装、动作、左右手、物体、遮挡、镜头、画幅、光源和原有媒介优先于任何增强偏好；触发词原样保留。',
-    '人物或动物存在时，只为可见且影响动作的部位写清姿态、承重和接触：哪只手持什么、手与物体怎样接触、肢体归属谁、脚或身体由哪里支撑；同一瞬间的动作要物理协调。握持时具体到道具的接触位置，支撑时写清哪只脚踩在哪里、重心落在哪侧；把必要关系合在同一帧中，每个关系只写一次。不用藏手、裁脚、限制动作数量来回避困难；保留用户明确要求的非现实结构。',
-    '【肢体链条与末梢精度】画内有完整人物时，用一次整体锚点交代双臂自肩经肘连到腕与手、双腿自髋经膝连到踝与足，关节连续、无悬空断口；不因怕画坏而整段省略手或脚，出画时说明是景别裁切还是遮挡。同一人物的手与脚各只写一次，写清归属、接触面与承重即可；未指定局部特写时不拆解指节、指甲等末梢细分词元。手脚不可见时不猜测；无人画面不加人体词。',
+    ...contactLines(args, mode, promptPlan),
     '【覆盖、透光与可见形态】画面涉及包覆、透明或半透明介质、前后遮挡时，将覆盖物、被覆盖部位或物体、覆盖范围、已知透光程度和最终可见形态绑定在同一处局部描述。写清表面、透过介质可见的内容及开口处露出的内容各自的层次，必要时明确外层材质在该处的连续性。仅对本次场景中有依据且影响画面的关系应用此规则。',
     '透光程度和厚薄以用户设定或可观察信息为准，未明确的属性保留未指定状态。薄且半透明的贴身织物可表现布料下柔和的轮廓与透出的色调，表面纹理与高光归属外层织物。不透明覆盖区域按可见的外层形状、褶皱、压痕或投影表达，细节以实际可见程度为限；不透明完整包覆处只描写外层闭合物，不点名其下完全不可见的末梢细分部位，更不在正向写“未露出某部位/无某物”以免反向激活该词元。保留指定颜色、材质、印花、网孔、破损、开口、透明效果和非现实设定。',
     '被覆盖对象的形态随覆盖关系一起表达，精简时保留覆盖范围、内外层次与可见程度。用正向描述写出正确的可见状态，按当前族格式表达必要关系。',
@@ -102,11 +151,28 @@ export function qualityDirection(args = {}, mode = 'gen') {
     lines.push('保留画面设定允许精简重组文字；每轮产出完整最终状态，直接替换已经修正的表述并合并同义标签、接触与光影句。正向写正确的可见状态，不把历轮反馈逐条追加进正文，不靠重复否定第二套衣物等清单制造唯一性。')
     if (key !== 'auto') lines.push(`反馈允许改变构图时采用「${selected.label}」：${selected.instruction}`)
   } else {
-    lines.push(`构图偏好「${selected.label}」：${selected.instruction}`)
-    lines.push('先从需求中确定观者第一眼要看见的动作、物件或文字。用场景已有的轮廓、视线、留白或相邻明暗衬托它，再决定次要区域哪些边缘、纹理或反差可以收弱。群像、图案与均衡构图可以用呼应和重复组织观看顺序。')
+    // 沿用普通 MOSS 分段判断，不依赖交接识别：已接稳或明确共握也要区分人物目光与观看路径。
+    const separateAction = mode === 'gen' && key === 'auto' && args.systemParagraphs && !nonHumanScene
+    const focusCue = separateAction
+      ? '按需求选定动作、物件或文字所在的区域，不另述动作。写清哪一块最醒目，已有轮廓、物件走向、留白或背景明暗如何把观者视线引向那里，哪些细节退居背景。'
+      : '先从需求中确定观者第一眼要看见的动作、物件或文字。用场景已有的轮廓、视线、留白或相邻明暗衬托它，'
+    lines.push(`构图偏好「${selected.label}」：${separateAction ? mossAutoComposition : selected.instruction}`)
+    lines.push(focusCue + '再决定次要区域哪些边缘、纹理或反差可以收弱。群像、图案与均衡构图可以用呼应和重复组织观看顺序。')
     lines.push('让光色与材质服务这个选择。写清光来自哪里、落在哪个表面、形成什么可见差异。例如窗光在釉面留下窄亮边，在木面渐渐散开。按题材选有效的关系；单色、漫射光、平涂或低对比画面沿用自身的明度、形状和边缘语言。示例中的物件、光源和配色仅用于解释。')
   }
-  lines.push('景别必须容纳用户要求看见的部位：全身或双脚完整入镜时，不同时写半身/特写；只拍头肩时不追加画外腿脚。画面只保留彼此兼容的焦距、透视与景深描述。')
+  if (promptPlan) {
+    const intensity = ['base', 'balanced', 'emphasis'].includes(promptPlan.intensity)
+      ? promptPlan.intensity : 'balanced'
+    lines.push(intensity === 'base'
+      ? '【艺术强度：base】只完善用户已经指定的主体、关系、构图、光色与材质，不主动添加新道具、特效、装饰、画师或泛化评价词。'
+      : intensity === 'emphasis'
+        ? '【艺术强度：emphasis】在已有设定内加强主次、光色层次与材质差异；不得新增用户未要求的对象、画师、特效或改变构图事实。'
+        : '【艺术强度：balanced】适度强化已有构图、光色与材质层次；不新增用户未要求的对象、画师、特效或改变构图事实。')
+  }
+  const framing = '景别必须容纳用户要求看见的部位：全身或双脚完整入镜时，不同时写半身/特写；只拍头肩时不追加画外腿脚。'
+  const optics = '画面只保留彼此兼容的焦距、透视与景深描述。'
+  if (promptPlan) lines.push(framing, optics)
+  else lines.push(`${framing}${optics}`)
   lines.push(args.familyKind === 'tag'
     ? '本族只输出短标签：用模型熟悉的动作主锚点与必要的左右接触关系，保留服装、景别和核心构图。覆盖关系优先选模型熟悉的关系标签，相关材质、覆盖范围与可见程度用相邻短标签表达。一个含义选择最明确的写法，不叠加同义镜头、站姿、承重、可见手脚和道具单数标签；手足各只写一次整体锚点，不重复同一手足事实；删泛词与重复材质词，不把自检目录全部抄成标签，不混入散文，不自创长句标签。'
     : args.bboxStyle
@@ -124,7 +190,7 @@ export function qualityDirection(args = {}, mode = 'gen') {
         : '【MOSS Layout】按需求与构图偏好安排各元素，框的位置、尺度与空间描述必须一致；不要把框画成边框。')
     } else {
       if (mode === 'iterate') lines.push('本次 MOSS 局部迭代保留上一版的 caption/tag/Layout 形态和未指定修改的文字、位置与关系；只有反馈要求切换形态或重新布局时才改变。')
-      lines.push('【MOSS 主体与关系优先】普通场景默认完整英文画面描述，按视觉职责分 2–4 个自然段（复杂群像或多层空间可至 5 段，极简特写可 1–2 段），段间在 JSON 的 positive 字符串内写入 \\n\\n（空行）分隔：第 1 段定调媒介画幅、主体身份数量与外层可见闭合服饰；第 2 段绑定关键动作、左右手/物体接触面、承重支撑与视线；第 3 段组织主体位置、前中后景空间关系与构图留白；第 4 段写有来源的光源方向、已有材质受光差异与整体色调（简短场景可将后两段合并）。详略只深化既有或场景必需元素的剪裁、纹理、空间与光色，严禁为凑段落新增未要求的道具、装饰、人物或特效；用户明确要求展开时把既有维度的视觉细节写足，不得压回一两句。同一事实只写一次，不为高级感逐个展开头、手、脚、镜头参数和材质自检表。')
+      lines.push(mossCaptionDirection(args.systemParagraphs))
       if (mode === 'reverse' && !args.allowLayout) {
         lines.push('【MOSS 形态与媒介】本次未启用 bbox / Layout，直接写普通英文画面描述，不输出 JSON Layout 或 [bbox:...] 区域段。水彩以纸纹、洗色和边缘虚实表达，摄影以真实表面响应表达；不擅自加塑料皮肤、湿亮布料或 3D 渲染。用户提供的触发词保留，若与媒介明显冲突在 notes 说明，不编造未知 LoRA 设置。')
       } else {
@@ -136,5 +202,12 @@ export function qualityDirection(args = {}, mode = 'gen') {
   }
   lines.push('输出格式要求只控制结构，不属于画面内容：caption、Layout、prompt 等写作词不要混入正向正文，除非它们本来就是用户要求画出的文字。')
   lines.push('提交前自检并消除互斥景别、左右手错配、道具复制、人物特征串联、错误承重、覆盖层次混淆、光影方向冲突和媒介漂移。正向只写正确可见状态，不堆叠「高级感/艺术感/电影感/完美人体」评价词。notes 用至多三条简短中文说明实际构图、动作接触或材质选择，不承诺消除出图畸形。')
-  return lines.join('\n')
+  if (!promptPlan) return lines.join('\n')
+  const humanOnly = /人物或动物存在时|肢体链条与末梢精度|人体词|足部完整包覆|不透明闭合鞋靴|景别必须容纳用户要求看见|【Anima 动态人物】/
+  const genericBase = /^让光色与材质服务这个选择。/
+  return lines.filter((line) => {
+    if (nonHumanScene && humanOnly.test(line)) return false
+    if (promptPlan.intensity === 'base' && genericBase.test(line)) return false
+    return true
+  }).join('\n')
 }

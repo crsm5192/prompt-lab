@@ -203,6 +203,9 @@ t('几何锁：保护原画布与可选字段，拒绝错误结构或不完整�
   for (const change of [{ label: 'object' }, { caption: '' }, { text: 1 }, { nested: true }]) {
     assert.throws(() => applyLayoutLock(lock, JSON.stringify({ ...edit, items: [edit.items[0], { ...edit.items[1], ...change }] })))
   }
+  assert.throws(() => compileLayoutDraft({ ...draft, items: [
+    { label: 'character', caption: 'A woman.', text: 'UNAUTHORIZED', bbox: [40, 40, 420, 900] },
+  ] }), /仅允许出现在 label=text/)
 })
 
 const prefix = '(Masterpiece:1.20), best_quality, highres, @dorop_style_moss, (@tnari_style:0.85)'
@@ -238,6 +241,7 @@ t('标签保护：原字段、重复次数及数组位置；不覆盖描述、�
   data.summary.meta = ['illustration', 'score_9', '[very aesthetic:: 1.30]', 'score_9']
   data.items[0].tags = ['blue', '(absurdres:0.90)', 'highres']
   data.items[0].caption = '((ultra detailed)), A blue cup.'
+  data.items[1].caption = 'A red shop sign.'
   data.items[1].text = 'masterpiece @shop'
   const lock = createLayoutLock(JSON.stringify(data))
   const edit = structuredClone(lock.base)
@@ -245,7 +249,7 @@ t('标签保护：原字段、重复次数及数组位置；不覆盖描述、�
   edit.items[0].caption = 'A red cup.'
   edit.items[0].tags = ['red', 'absurdres', '@ink_style']
   edit.items[1].text = 'Grand opening!'
-  const fix = createLayoutTags(lock, '改成红色，并改招牌')
+  const fix = createLayoutTags(lock, '改成红色，并把招牌文字改成英文')
   const out = JSON.parse(fix(JSON.stringify(edit), true))
   eq(out.summary.caption, '@ink_style, A red cup, on a shelf.')
   assert.deepStrictEqual(out.summary.meta, ['photograph', ...data.summary.meta.slice(1)])
@@ -261,7 +265,14 @@ t('标签保护：不把材质描述、邮箱、画内文字、分级词误当�
   data.summary.caption = 'A high quality fabric, high quality silk and a masterpiece in a gallery. Contact info@example.test.'
   data.items[0].tags = ['blue', 'safe']
   data.items[1].text = 'best quality, @ink_style'
-  eq(createLayoutTags(createLayoutLock(JSON.stringify(data)), '只改颜色'), null)
+  const lock = createLayoutLock(JSON.stringify(data))
+  const fix = createLayoutTags(lock, '只改颜色')
+  assert(fix, '画内文字需要保护时应返回保护函数')
+  eq(fix.hasTags, false)
+  eq(fix.hasText, true)
+  const edit = structuredClone(lock.base)
+  edit.items[1].text = '被模型擅自改掉的字'
+  eq(JSON.parse(fix(JSON.stringify(edit), true)).items[1].text, 'best quality, @ink_style')
 })
 
 t('标签保护：非目标删除、否定、保留、普通风格变化不授权清词', () => {
@@ -299,6 +310,553 @@ t('标签保护：改权重不能删词，保留类别例外，区分不要保�
   for (const feedback of ['不要保留 highres', 'highres 不要保留', 'do not keep highres']) {
     eq(iterateCaption(feedback), prefix.replace('highres, ', '') + ', A red cup.', feedback)
   }
+})
+
+t('画内文字保护：单文字仅明确要求修改时放行，否定与颜色/位置/光线/字体描述不授权', () => {
+  const data = structuredClone(draft)
+  data.items[1].caption = 'A red shop sign.'
+  data.items[1].text = '把日常，过成诗。'
+  const lock = createLayoutLock(JSON.stringify(data))
+  const edited = () => {
+    const edit = structuredClone(lock.base)
+    edit.items[1].text = 'NEW TEXT'
+    return edit
+  }
+  for (const feedback of ['把招牌文字改成英文', '把招牌改成英文', 'translate the sign',
+    'change the sign text to CLOSED',
+    '改招牌写成 OPEN',
+    'Change the sign to OPEN and set the scene at dusk',
+    'Change the shirt to blue, set the scene at dusk and translate the sign.']) {
+    const fix = createLayoutTags(lock, feedback)
+    eq(fix.hasTags, false, feedback)
+    eq(fix.hasText, false, feedback)
+    eq(JSON.parse(fix(JSON.stringify(edited()), true)).items[1].text, 'NEW TEXT', feedback)
+  }
+  for (const feedback of ['改招牌', '改标题', '修改招牌', '重写招牌',
+    '只改颜色', '把招牌颜色改成红色', '把招牌改成红色', '把招牌移到顶部',
+    '把招牌改到顶部', '让招牌发光', '把招牌改成手写体', '用打字机字体写招牌', '不要改招牌',
+    "don't change the sign", '保留招牌文字', 'keep the sign text',
+    'Change the shirt to blue and set the scene at dusk.',
+    '把招牌改成宋体', '把招牌改成打字效果', '把招牌改成夕阳下', '把招牌改成竖排',
+    'Change the sign to Arial', 'Change the sign to typewritten', '把招牌改成更好的',
+    'Change the shirt to cotton while the sign says OPEN',
+    'Change the shirt to cotton and the sign says OPEN']) {
+    const fix = createLayoutTags(lock, feedback)
+    eq(fix.hasText, true, feedback)
+    eq(JSON.parse(fix(JSON.stringify(edited()), true)).items[1].text, '把日常，过成诗。', feedback)
+  }
+  // 硬约束可明确授权，也可显式保留并覆盖反馈中的修改授权
+  const hardEdit = createLayoutTags(lock, '只改颜色', '把招牌改成英文')
+  eq(JSON.parse(hardEdit(JSON.stringify(edited()), true)).items[1].text, 'NEW TEXT')
+  const hardKeep = createLayoutTags(lock, '改招牌', '保留招牌文字')
+  eq(JSON.parse(hardKeep(JSON.stringify(edited()), true)).items[1].text, '把日常，过成诗。')
+})
+
+t('画内文字保护：多文字按旧值、序号、标题/副标题与招牌精确定位', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large dark-green Chinese title.', text: '把日常，过成诗。', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  const run = (feedback, hardNote) => {
+    const fix = createLayoutTags(lock, feedback, hardNote)
+    const edit = structuredClone(lock.base)
+    edit.items[1].text = 'T1-new'
+    edit.items[2].text = 'T2-new'
+    edit.items[3].text = 'T3-new'
+    const out = JSON.parse(fix(JSON.stringify(edit), true))
+    return { fix, texts: out.items.slice(1).map(item => item.text) }
+  }
+  let r = run('把‘把日常，过成诗。’改成‘NEW’')
+  eq(r.texts.join('|'), 'T1-new|Good Morning|OPEN')
+  eq(r.fix.hasText, true)
+  r = run('把把日常，过成诗。改成 NEW')
+  eq(r.texts.join('|'), 'T1-new|Good Morning|OPEN')
+  r = run('把第2个文字改成英文')
+  eq(r.texts.join('|'), '把日常，过成诗。|T2-new|OPEN')
+  r = run('把标题改成英文')
+  eq(r.texts.join('|'), 'T1-new|Good Morning|OPEN')
+  r = run('把副标题改成英文')
+  eq(r.texts.join('|'), '把日常，过成诗。|T2-new|OPEN')
+  r = run('改招牌')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|OPEN')
+  r = run('把招牌文字改成英文')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|T3-new')
+  r = run('Change the shirt to blue, set the scene at dusk and translate the sign.')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|T3-new')
+  r = run('把招牌文字改成英文，不要改标题')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|T3-new')
+  r = run('改招牌，不要改标题')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|OPEN')
+  r = run('不要改招牌')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|OPEN')
+  r = run('把招牌改成红色')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|OPEN')
+  r = run('translate item 2')
+  eq(r.texts.join('|'), 'T1-new|Good Morning|OPEN')
+  r = run('translate items[2]')
+  eq(r.texts.join('|'), '把日常，过成诗。|T2-new|OPEN')
+  r = run('改第2项')
+  eq(r.texts.join('|'), 'T1-new|Good Morning|OPEN')
+  r = run('改第3项')
+  eq(r.texts.join('|'), '把日常，过成诗。|T2-new|OPEN')
+  r = run('把 OPEN 改成 CLOSED')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|T3-new')
+  r = run('Change the sign text and the title text to English')
+  eq(r.texts.join('|'), 'T1-new|Good Morning|T3-new')
+  r = run('Change the sign text to English but the title stays')
+  eq(r.texts.join('|'), '把日常，过成诗。|Good Morning|T3-new')
+})
+
+t('画内文字授权：实体序号、材质描述、翻译和对象新增不得误授权', () => {
+  for (const textPosition of [0, 1, 2]) {
+    const items = [
+      { label: 'character', caption: 'A woman.', bbox: [40, 40, 420, 900] },
+      { label: 'character', caption: 'A man.', bbox: [450, 40, 900, 900] },
+      { label: 'text', caption: 'A shop sign.', text: 'OPEN', bbox: [500, 100, 900, 250] },
+    ]
+    ;[items[2], items[textPosition]] = [items[textPosition], items[2]]
+    const lock = createLayoutLock(JSON.stringify({ ...draft, items }))
+    for (const feedback of ['只改第一个人物的表情', '只把第二个人的衣服改成短裙', '请把第2个角色改成微笑']) {
+      const fix = createLayoutTags(lock, feedback)
+      const candidate = structuredClone(lock.base)
+      candidate.items[textPosition].text = 'HACKED'
+      eq(JSON.parse(fix(JSON.stringify(candidate), true)).items[textPosition].text, 'OPEN', `${feedback}; textPosition=${textPosition}`)
+    }
+  }
+
+  const lock = createLayoutLock(JSON.stringify({ ...draft, items: [
+    { label: 'character', caption: 'A woman.', bbox: [40, 40, 420, 900] },
+    { label: 'text', caption: 'A shop sign.', text: 'OPEN', bbox: [500, 100, 900, 250] },
+  ] }))
+  const candidate = structuredClone(lock.base)
+  candidate.items[1].text = 'HACKED'
+  for (const feedback of ['将招牌改成木头', '把招牌改成磨砂亚克力', '把招牌改成磨砂玻璃', 'Change the sign to frosted acrylic']) {
+    const fix = createLayoutTags(lock, feedback)
+    eq(JSON.parse(fix(JSON.stringify(candidate), true)).items[1].text, 'OPEN', feedback)
+  }
+  const translated = createLayoutTags(lock, '把招牌文字翻译成英文')
+  const deleted = structuredClone(lock.base)
+  deleted.items.splice(1, 1)
+  assert.throws(() => translated(JSON.stringify(deleted), false), /隐式删除原文字项/)
+  const duplicated = structuredClone(lock.base)
+  duplicated.items.push({ label: 'text', caption: 'Another sign.', text: 'NEW', bbox: [100, 500, 300, 600] })
+  assert.throws(() => translated(JSON.stringify(duplicated), false), /未获授权的画内文字/)
+  const objectText = structuredClone(lock.base)
+  objectText.items[0].text = 'NEW TEXT'
+  assert.throws(() => createLayoutTags(lock, '改人物衣服')(JSON.stringify(objectText), true), /只有 label=text/)
+  assert.throws(() => createLayoutTags(lock, '改人物衣服')(JSON.stringify(objectText), false), /只有 label=text/)
+})
+
+t('画内文字保护：解锁可调序移动，不丢不错配，无法核实时明确报错', () => {
+  const data = structuredClone(draft)
+  data.items[1].text = '把日常，过成诗。'
+  data.items.push({ label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] })
+  const lock = createLayoutLock(JSON.stringify(data))
+  const fix = createLayoutTags(lock, '只改颜色')
+  eq(fix.hasText, true)
+
+  const moved = structuredClone(lock.base)
+  moved.items.reverse()
+  moved.items[0].bbox = [100, 500, 700, 600]
+  moved.items[0].text = 'HACKED'
+  moved.items[1].text = 'HACKED'
+  const out = JSON.parse(fix(JSON.stringify(moved), false))
+  eq(out.items[0].text, 'Good Morning')
+  eq(out.items[1].text, '把日常，过成诗。')
+
+  const swapped = structuredClone(lock.base)
+  swapped.items[1].text = 'Good Morning'
+  swapped.items[2].text = '把日常，过成诗。'
+  assert.throws(() => fix(JSON.stringify(swapped), false), /重试/)
+
+  const ambiguous = structuredClone(lock.base)
+  ambiguous.items[1].caption = 'Changed one.'
+  ambiguous.items[1].bbox = [10, 10, 200, 200]
+  ambiguous.items[1].text = 'HACK1'
+  ambiguous.items[2].caption = 'Changed two.'
+  ambiguous.items[2].bbox = [300, 300, 600, 600]
+  ambiguous.items[2].text = 'HACK2'
+  assert.throws(() => fix(JSON.stringify(ambiguous), false), /重试/)
+
+  const dropped = structuredClone(lock.base)
+  dropped.items.splice(1, 1)
+  const restored = JSON.parse(fix(JSON.stringify(dropped), false))
+  eq(restored.items[1].text, '把日常，过成诗。', '未授权删除的画内文字应按原位置恢复')
+  eq(restored.items[2].text, 'Good Morning')
+
+  const added = structuredClone(lock.base)
+  added.items.push({ label: 'text', caption: 'New sign.', text: 'NEW', bbox: [100, 100, 300, 200] })
+  assert.throws(() => fix(JSON.stringify(added), false), /重试/)
+
+  const addAllowed = createLayoutTags(lock, 'add a sign saying Good Morning')
+  const addedSame = structuredClone(lock.base)
+  addedSame.items.push({ label: 'text', caption: 'New sign.', text: 'Good Morning', bbox: [100, 100, 300, 200] })
+  const addedOut = JSON.parse(addAllowed(JSON.stringify(addedSame), false))
+  eq(addedOut.items[1].text, '把日常，过成诗。')
+  eq(addedOut.items[2].text, 'Good Morning')
+  eq(addedOut.items[3].text, 'Good Morning')
+  eq(addedOut.items[3].caption, 'New sign.')
+
+  const singleData = structuredClone(data)
+  singleData.items[1].caption = 'A red shop sign.'
+  const single = createLayoutLock(JSON.stringify({ ...singleData, items: [singleData.items[0], singleData.items[1]] }))
+  const allow = createLayoutTags(single, '把招牌文字改成英文')
+  const movedSingle = structuredClone(single.base)
+  movedSingle.items.reverse()
+  movedSingle.items[0].bbox = [0, 0, 100, 100]
+  movedSingle.items[0].text = 'NEW TEXT'
+  const outSingle = JSON.parse(allow(JSON.stringify(movedSingle), false))
+  eq(outSingle.items[0].text, 'NEW TEXT')
+
+  // 唯一文字项即使 caption/bbox/text 全被改，仍可凭标签排除法唯一核实并恢复。
+  const changedCues = structuredClone(single.base)
+  changedCues.items[1].caption = 'Changed.'
+  changedCues.items[1].bbox = [10, 10, 200, 200]
+  changedCues.items[1].text = 'HACKED'
+  const protectedFix = createLayoutTags(single, '只改颜色')
+  eq(JSON.parse(protectedFix(JSON.stringify(changedCues), false)).items[1].text, '把日常，过成诗。')
+})
+
+t('画内文字保护：未列举的样式/位置/色彩/形状请求与否定不授权', () => {
+  const data = structuredClone(draft)
+  data.items[1].text = '把日常，过成诗。'
+  const lock = createLayoutLock(JSON.stringify(data))
+  const edited = () => {
+    const edit = structuredClone(lock.base)
+    edit.items[1].text = 'HACKED'
+    return edit
+  }
+  for (const feedback of ['改到左边', '改到上面', '改成繁体', '改成水彩风', '改成圆角',
+    '改得更好看', '加边框圆角', '改成彩虹色', '换成粉红色', '调整位置到左上',
+    '改招牌', '改标题',
+    'make the sign prettier', 'change the sign to watercolor style',
+    'change the sign to rounded corners', 'change the sign to rainbow color',
+    'make the sign better looking', 'change the sign to traditional Chinese',
+    'No change to the sign', 'No changes to the sign', '不是改招牌',
+    '并非要修改招牌', "isn't changing the sign"]) {
+    const fix = createLayoutTags(lock, feedback)
+    eq(fix.hasText, true, feedback)
+    eq(JSON.parse(fix(JSON.stringify(edited()), true)).items[1].text, '把日常，过成诗。', feedback)
+  }
+})
+
+t('画内文字保护：旧值匹配受上下文约束并支持中文单字/ASCII 大小写', () => {
+  const make = (text, caption = 'A red shop sign.') => {
+    const data = structuredClone(draft)
+    data.items = [data.items[0], { label: 'text', caption, text, bbox: [100, 700, 500, 800] }]
+    return createLayoutLock(JSON.stringify(data))
+  }
+  const run = (lock, feedback) => {
+    const fix = createLayoutTags(lock, feedback)
+    const edit = structuredClone(lock.base)
+    edit.items[1].text = 'NEW'
+    return JSON.parse(fix(JSON.stringify(edit), true)).items[1].text
+  }
+  const welcome = make('WELCOME', 'Large welcome lettering on a mat.')
+  eq(run(welcome, 'Remove WELCOME mat'), 'WELCOME')
+  eq(run(welcome, 'Change the WELCOME mat to blue'), 'WELCOME')
+  eq(run(welcome, 'Change WELCOME to HI'), 'NEW')
+  eq(run(welcome, '把 WELCOME 改成 HI'), 'NEW')
+
+  const open = make('Open')
+  eq(run(open, 'change open to closed'), 'NEW')
+  eq(run(open, '把 open 改成 closed'), 'NEW')
+
+  const singleChar = make('福')
+  eq(run(singleChar, '把福改成春'), 'NEW')
+  eq(run(singleChar, '把‘福’改成‘春’'), 'NEW')
+  eq(run(singleChar, '福'), '福')
+  eq(run(singleChar, '把幸福改成吉祥'), '福')
+
+  const bg = make('欢迎光临', 'Chinese welcome text in the background.')
+  eq(run(bg, '修改背景里的欢迎光临'), '欢迎光临')
+  eq(run(bg, '去掉背景里的欢迎光临'), '欢迎光临')
+  eq(run(bg, '把欢迎光临改成欢迎'), 'NEW')
+
+  const signOnly = make('OPEN')
+  eq(run(signOnly, '把招牌菜改成红烧肉'), 'OPEN')
+})
+
+t('画内文字保护：新增文字需明确新增/写入且数量受控', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large dark-green Chinese title.', text: '把日常，过成诗。', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  const withExtra = count => {
+    const edit = structuredClone(lock.base)
+    for (let i = 0; i < count; i++) {
+      edit.items.push({ label: 'text', caption: `New sign ${i}.`, text: `NEW ${i}`, bbox: [600 + i * 20, 100, 700 + i * 20, 200] })
+    }
+    return edit
+  }
+  for (const feedback of ['Add border next to sign', 'add sign without text', '在招牌旁边加个边框']) {
+    const fix = createLayoutTags(lock, feedback)
+    assert.throws(() => fix(JSON.stringify(withExtra(1)), false), /重试/, feedback)
+  }
+  for (const feedback of ['把招牌文字翻译成英文', '读取招牌上的文字', '把招牌文字改成英文']) {
+    const fix = createLayoutTags(lock, feedback)
+    assert.throws(() => fix(JSON.stringify(withExtra(1)), false), /未获授权的画内文字/, feedback)
+  }
+  const addOne = createLayoutTags(lock, 'add a sign saying Good Morning')
+  assert.throws(() => addOne(JSON.stringify(withExtra(2)), false), /重试/)
+  eq(JSON.parse(addOne(JSON.stringify(withExtra(1)), false)).items.length, 5)
+
+  const noTextData = structuredClone(draft)
+  noTextData.items = [noTextData.items[0]]
+  const noTextLock = createLayoutLock(JSON.stringify(noTextData))
+  const guarded = createLayoutTags(noTextLock, '只改颜色')
+  assert(guarded, '无原文字项时也必须返回保护函数')
+  eq(guarded.hasTags, false)
+  eq(guarded.hasText, true)
+  const added = structuredClone(noTextLock.base)
+  added.items.push({ label: 'text', caption: 'New sign.', text: 'NEW', bbox: [100, 100, 300, 200] })
+  assert.throws(() => guarded(JSON.stringify(added), false), /重试/)
+
+  const explicitAdd = createLayoutTags(noTextLock, 'add a sign saying OPEN')
+  eq(JSON.parse(explicitAdd(JSON.stringify(added), false)).items[1].text, 'NEW')
+  assert.throws(() => explicitAdd(JSON.stringify({
+    ...structuredClone(noTextLock.base),
+    items: [...structuredClone(noTextLock.base).items, added.items[1], { ...added.items[1], caption: 'Another sign.', bbox: [400, 100, 600, 200] }],
+  }), false), /重试/)
+})
+
+t('画内文字保护：描述谓语、因果从句与 and 后句不授权，精确替换/翻译仍放行', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large dark-green Chinese title.', text: '把日常，过成诗。', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  const run = feedback => {
+    const fix = createLayoutTags(lock, feedback)
+    const edit = structuredClone(lock.base)
+    edit.items[1].text = 'T1'
+    edit.items[2].text = 'T2'
+    edit.items[3].text = 'T3'
+    const out = JSON.parse(fix(JSON.stringify(edit), true))
+    return { fix, texts: out.items.slice(1).map(item => item.text).join('|') }
+  }
+  for (const feedback of ['招牌上写着“OPEN”。', '招牌上写有“OPEN”。',
+    "The word 'OPEN' is written on the sign.", "The sign says 'OPEN'.",
+    "Make the sign red because it says 'OPEN'.",
+    'change the sign text color to blue', 'Change the sign text to red',
+    'Make the red sign text better', 'Change the red sign text color to blue',
+    "Change the shirt color and the sign reads 'OPEN'.",
+    "Translate the image into English and the sign says 'OPEN'.",
+    "Change the shirt to cotton and the sign says OPEN",
+    "Change the shirt to cotton while the sign says OPEN"]) {
+    const r = run(feedback)
+    eq(r.fix.hasText, true, feedback)
+    eq(r.texts, '把日常，过成诗。|Good Morning|OPEN', feedback)
+  }
+  for (const [feedback, expected] of [
+    ['把 OPEN 改成 CLOSED', '把日常，过成诗。|Good Morning|T3'],
+    ['Change the sign text to CLOSED', '把日常，过成诗。|Good Morning|T3'],
+    ['translate the sign', '把日常，过成诗。|Good Morning|T3'],
+    ['把招牌文字改成英文', '把日常，过成诗。|Good Morning|T3'],
+    ['改招牌写成 OPEN', '把日常，过成诗。|Good Morning|T3'],
+    ['Change the sign text and the title text to English', 'T1|Good Morning|T3'],
+    ['Change the red sign text to English', '把日常，过成诗。|Good Morning|T3'],
+    ["Translate the red sign's text into English", '把日常，过成诗。|Good Morning|T3'],
+    ['把红色的招牌文字改成英文', '把日常，过成诗。|Good Morning|T3'],
+  ]) {
+    const r = run(feedback)
+    eq(r.texts, expected, feedback)
+  }
+})
+
+t('画内文字新增：泛化内容不授权，标题类明确新增授权', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large dark-green Chinese title.', text: '把日常，过成诗。', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  const withExtra = (base, count) => {
+    const edit = structuredClone(base)
+    for (let i = 0; i < count; i++) {
+      edit.items.push({ label: 'text', caption: `New sign ${i}.`, text: `NEW ${i}`, bbox: [600 + i * 20, 100, 700 + i * 20, 200] })
+    }
+    return edit
+  }
+  const noTextData = structuredClone(draft)
+  noTextData.items = [noTextData.items[0]]
+  const noTextLock = createLayoutLock(JSON.stringify(noTextData))
+  for (const feedback of ['在背景里添加更多内容。', 'Add more content to the background.']) {
+    const fix = createLayoutTags(lock, feedback)
+    assert.throws(() => fix(JSON.stringify(withExtra(lock.base, 1)), false), /未获授权/, feedback)
+    const noTextFix = createLayoutTags(noTextLock, feedback)
+    assert.throws(() => noTextFix(JSON.stringify(withExtra(noTextLock.base, 1)), false), /未获授权/, feedback)
+  }
+  for (const feedback of ['Add a title.', '加个标题', '添加标题']) {
+    const fix = createLayoutTags(lock, feedback)
+    assert.throws(() => fix(JSON.stringify(withExtra(lock.base, 2)), false), /重试/, feedback)
+    eq(JSON.parse(fix(JSON.stringify(withExtra(lock.base, 1)), false)).items.length, 5, feedback)
+    // 只新增，不改写既有标题。
+    const tampered = structuredClone(lock.base)
+    tampered.items[1].text = 'HACKED'
+    eq(JSON.parse(fix(JSON.stringify(tampered), true)).items[1].text, '把日常，过成诗。', feedback)
+  }
+  const addSign = createLayoutTags(lock, 'add a sign saying Good Morning')
+  assert.throws(() => addSign(JSON.stringify(withExtra(lock.base, 2)), false), /重试/)
+  eq(JSON.parse(addSign(JSON.stringify(withExtra(lock.base, 1)), false)).items.length, 5)
+})
+
+t('画内文字保护：形状/方向/格式请求不授权改字', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  for (const feedback of [
+    "Change the sign to landscape, it says 'OPEN'.",
+    'Change the sign to a circle.',
+    'Change the sign to portrait',
+    'Change the sign to star',
+    'Change the sign to oval',
+    'Change the sign to hexagon',
+    'Change the sign to a different format',
+    '把招牌改成横屏',
+    '把招牌改成圆形',
+    '把招牌换成不同的格式',
+  ]) {
+    const fix = createLayoutTags(lock, feedback)
+    for (const locked of [true, false]) {
+      const edited = structuredClone(lock.base)
+      edited.items[1].text = 'HACKED'
+      eq(JSON.parse(fix(JSON.stringify(edited), locked)).items[1].text, 'OPEN', `${feedback} locked=${locked}`)
+    }
+  }
+  for (const feedback of ['Change the red sign text to English', '把红色招牌文字改成英文', 'Change the sign to CLOSED']) {
+    const fix = createLayoutTags(lock, feedback)
+    const edited = structuredClone(lock.base)
+    edited.items[1].text = 'NEW'
+    eq(JSON.parse(fix(JSON.stringify(edited), true)).items[1].text, 'NEW', feedback)
+  }
+})
+
+t('画内文字新增：删旧加新标题 fail-closed，不静默挪动原标题位置', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large dark-green Chinese title.', text: '把日常，过成诗。', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  for (const feedback of ['Add a title.', '加个标题', '添加标题']) {
+    const fix = createLayoutTags(lock, feedback)
+    const omitted = structuredClone(lock.base)
+    omitted.items.splice(1, 1)
+    omitted.items.push({ label: 'text', caption: 'New title.', text: 'NEW', bbox: [100, 100, 300, 200] })
+    assert.throws(() => fix(JSON.stringify(omitted), false), /重试|归属/, feedback)
+    const missing = structuredClone(lock.base)
+    missing.items.splice(1, 1)
+    const restored = JSON.parse(fix(JSON.stringify(missing), false))
+    eq(restored.items.length, 4, feedback)
+    eq(restored.items[1].text, '把日常，过成诗。', feedback)
+    eq(restored.items[1].caption, 'Large dark-green Chinese title.', feedback)
+    const added = structuredClone(lock.base)
+    added.items.push({ label: 'text', caption: 'New title.', text: 'NEW', bbox: [100, 100, 300, 200] })
+    const out = JSON.parse(fix(JSON.stringify(added), false))
+    eq(out.items.length, 5, feedback)
+    eq(out.items[1].text, '把日常，过成诗。', feedback)
+    eq(out.items[1].caption, 'Large dark-green Chinese title.', feedback)
+    eq(out.items[4].text, 'NEW', feedback)
+  }
+})
+
+t('标签保护：画内文字质量词不跨域删除标签', () => {
+  const data = structuredClone(draft)
+  data.summary.caption = prefix + ', A blue cup.'
+  data.items[1].caption = 'A red shop sign.'
+  data.items[1].text = 'OPEN'
+  const lock = createLayoutLock(JSON.stringify(data))
+  for (const feedback of ['把招牌里的 best quality 改成 lowres',
+    '把画内文字中的 @tnari_style 改成 @new_style', '把招牌改成 best quality @shop']) {
+    const edit = structuredClone(lock.base)
+    edit.summary.caption = 'A red cup.'
+    edit.items[1].text = 'LOW'
+    const fix = createLayoutTags(lock, feedback)
+    const out = JSON.parse(fix(JSON.stringify(edit), true))
+    eq(out.summary.caption, prefix + ', A red cup.', feedback)
+    eq(out.items[1].text, 'LOW', feedback)
+  }
+})
+
+t('画内文字保护：同类歧义/序号越界报错，both 不放大授权', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large Chinese title.', text: '标题', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+    { label: 'text', caption: 'A blue shop sign.', text: 'SALE', bbox: [100, 820, 500, 900] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  const edit = structuredClone(lock.base)
+  edit.items[1].text = 'T1'
+  edit.items[2].text = 'T2'
+  edit.items[3].text = 'T3'
+  const bare = createLayoutTags(lock, '改招牌')
+  const bareOut = JSON.parse(bare(JSON.stringify(edit), true))
+  eq(bareOut.items[2].text, 'OPEN')
+  eq(bareOut.items[3].text, 'SALE')
+  for (const feedback of ['把招牌文字改成英文', 'translate the sign', 'translate both signs',
+    'translate the text', 'Change both the sign text and the title text to English']) {
+    assert.throws(() => createLayoutTags(lock, feedback)(JSON.stringify(edit), true), /重试/, feedback)
+  }
+  const multi = structuredClone(draft)
+  multi.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large Chinese title.', text: '标题', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'SUB', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const multiLock = createLayoutLock(JSON.stringify(multi))
+  for (const feedback of ['translate item 99', 'translate items[99]', '改第9个文字',
+    '改第9个招牌', '改第4个招牌', 'translate item 1']) {
+    const e = structuredClone(multiLock.base)
+    e.items[1].text = 'HACK'
+    assert.throws(() => createLayoutTags(multiLock, feedback)(JSON.stringify(e), true), /重试/, feedback)
+  }
+})
+
+t('画内文字保护：其他文字保留不否决指定项且顺序无关', () => {
+  const data = structuredClone(draft)
+  data.items = [
+    { label: 'object', caption: 'An ivory ceramic cup.', bbox: [176, 224, 800, 864] },
+    { label: 'text', caption: 'Large dark-green Chinese title.', text: '把日常，过成诗。', bbox: [928, 272, 1408, 448] },
+    { label: 'text', caption: 'Small English subtitle.', text: 'Good Morning', bbox: [928, 500, 1408, 560] },
+    { label: 'text', caption: 'A red shop sign.', text: 'OPEN', bbox: [100, 700, 500, 800] },
+  ]
+  const lock = createLayoutLock(JSON.stringify(data))
+  const run = (feedback, hardNote) => {
+    const fix = createLayoutTags(lock, feedback, hardNote)
+    const edit = structuredClone(lock.base)
+    edit.items[1].text = 'T1-new'
+    edit.items[2].text = 'T2-new'
+    edit.items[3].text = 'T3-new'
+    return JSON.parse(fix(JSON.stringify(edit), true)).items.slice(1).map(item => item.text).join('|')
+  }
+  for (const feedback of ['把招牌文字改成英文，其他文字都保留', '其他文字都保留，把招牌文字改成英文',
+    '保留其他文字，把招牌文字改成英文', 'Change the sign text to English; keep the other text']) {
+    eq(run(feedback), '把日常，过成诗。|Good Morning|T3-new', feedback)
+  }
+  eq(run('把招牌文字改成英文', '其他文字都保留'), '把日常，过成诗。|Good Morning|T3-new')
+  eq(run('其他文字都保留', '把招牌文字改成英文'), '把日常，过成诗。|Good Morning|T3-new')
 })
 
 console.log('======================================================================')

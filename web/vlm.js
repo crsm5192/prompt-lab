@@ -146,7 +146,8 @@ function hasEvidence(text) {
 export function detectRefusal(text, opts = {}) {
   const raw = String(text == null ? '' : text).trim()
   const minChars = Number(opts.minChars) || 12
-  const minTags = Number(opts.minTags) || 3
+  const requestedTags = Number(opts.minTags)
+  const minTags = opts.minTags === undefined || !Number.isFinite(requestedTags) ? 3 : Math.max(0, requestedTags)
 
   // 空输出
   if (!raw) {
